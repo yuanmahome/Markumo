@@ -1,8 +1,8 @@
 import { Mark, type Node } from 'prosemirror-model'
 import { markdownBlockEnd } from '../blankLines'
-import { tableRow } from '../tableModel'
+import { tableContainerPrefix, tableRow } from '../tableModel'
 import { parseMarkdown, sameBlockSemantics, tokenizer } from './MarkdownParser'
-import { escapeUnescapedPipes, serializeInlineFragment } from './MarkdownSerializer'
+import { escapeCellEdgeWhitespace, escapeUnescapedPipes, serializeInlineFragment } from './MarkdownSerializer'
 import { textPatch } from './sourcePatch'
 
 interface Difference {
@@ -143,6 +143,8 @@ export function sourceTextPosition(node: Node, raw: string, position: number, re
   let itemIndex = 0
   let itemTokens: ReturnType<typeof tokenizer.parse> | undefined
   let lineStarts: number[] | undefined
+  let tableIndex = -1
+  let tableStartLines: number[] | undefined
   let tableRowIdx = -1
   let tableColIdx = 0
   let rawLines: string[] | undefined
@@ -156,22 +158,34 @@ export function sourceTextPosition(node: Node, raw: string, position: number, re
   }
 
   node.descendants((child, pos, parent) => {
-    if (child.type.name === 'table_row') {
+    if (child.type.name === 'table') {
+      tableIndex++
+      tableRowIdx = -1
+    } else if (child.type.name === 'table_row') {
       tableRowIdx++
       tableColIdx = 0
     } else if (child.type.name === 'table_cell' || child.type.name === 'table_header') {
       const col = tableColIdx++
-      if (child.firstChild?.isTextblock && !child.firstChild.content.size && node.type.name === 'table') {
+      const paragraph = child.firstChild
+      if (paragraph?.isTextblock && (!paragraph.content.size ||
+        (paragraph.childCount === 1 && paragraph.firstChild?.isText && !paragraph.textContent.trim()))) {
         const starts = ensureLineStarts()
         rawLines ??= raw.split('\n')
-        const rawLine = tableRowIdx === 0 ? 0 : tableRowIdx + 1
-        if (rawLines[rawLine] !== undefined && starts[rawLine] !== undefined) {
-          const cells = tableRow(rawLines[rawLine].replace(/\r$/, ''), starts[rawLine]).cells
-          const cellSpan = cells[col]
+        const isTopLevelTable = node.type.name === 'table'
+        if (!isTopLevelTable) tableStartLines ??= tokenizer.parse(raw, {}).filter(token => token.type === 'table_open').map(token => token.map![0])
+        const tableStart = isTopLevelTable ? 0 : tableStartLines?.[tableIndex]
+        if (tableStart === undefined) return
+        const rawLine = tableStart + (tableRowIdx === 0 ? 0 : tableRowIdx + 1)
+        const text = rawLines[rawLine]?.replace(/\r$/, '')
+        if (text !== undefined) {
+          const prefix = isTopLevelTable ? 0 : tableContainerPrefix(text).length
+          const cellSpan = tableRow(text.slice(prefix), starts[rawLine] + prefix).cells[col]
           if (cellSpan) {
-            const caret = pos + 2
-            const at = cellSpan.from
-            ranges.push({ from: caret, to: caret, start: at, end: at, source: () => at, display: () => caret })
+            if (paragraph.content.size) cursor = Math.max(cursor, cellSpan.from)
+            else {
+              const caret = pos + 2, at = cellSpan.from
+              ranges.push({ from: caret, to: caret, start: at, end: at, source: () => at, display: () => caret })
+            }
           }
         }
       }
@@ -311,7 +325,7 @@ function minimalLiteral(text: string, verbatim: boolean, inTable = false): strin
 function fullLiteral(text: string, verbatim: boolean, inTable = false): string {
   if (verbatim) return text
   let out = text.replace(/&/g, '&amp;').replace(/[\\`*_[\]<>!#~+(){}=\-$]/g, '\\$&')
-  if (inTable) out = escapeUnescapedPipes(out)
+  if (inTable) out = escapeUnescapedPipes(escapeCellEdgeWhitespace(out))
   return out
 }
 

@@ -2,7 +2,7 @@ import { MarkdownSerializer, defaultMarkdownSerializer, type MarkdownSerializerS
 import { Fragment, type Mark, type Node } from 'prosemirror-model'
 import { markdownSchema } from './MarkdownSchema'
 import { controlledImageHtml, parseControlledImageHtml } from './imageHtml'
-import { tableRow } from '../tableModel'
+import { tableContainerPrefix, tableRow } from '../tableModel'
 import { tokenizer, sameBlockSemantics } from './MarkdownParser'
 
 type LinkKind = 'bare' | 'angle' | 'none'
@@ -180,17 +180,17 @@ const escapedSourceSerializer = new MarkdownSerializer({
     const end = index === parent.childCount - 1 || isBreak(parent.child(index + 1).type.name)
     const text = node.text!
     const marked = node.marks.some(emphasisMark)
-    let head = start || marked ? /^[ \t]+/.exec(text)?.[0] ?? '' : ''
-    let tail = end || marked ? /[ \t]+$/.exec(text.slice(head.length))?.[0] ?? '' : ''
+    let head = start || marked ? /^[^\S\r\n]+/.exec(text)?.[0] ?? '' : ''
+    let tail = end || marked ? /[^\S\r\n]+$/.exec(text.slice(head.length))?.[0] ?? '' : ''
     let content = text.slice(head.length, text.length - tail.length)
     const before = parent.maybeChild(index - 1), after = parent.maybeChild(index + 1)
     // Entity-encoded spaces inside emphasis are punctuation to the delimiter
     // scanner. Encode the touching character too when it would block the span.
-    if (!head && before?.isText && /[ \t]$/.test(before.text!) && before.marks.some(emphasisMark)) {
+    if (!head && before?.isText && /[^\S\r\n]$/.test(before.text!) && before.marks.some(emphasisMark)) {
       head = Array.from(content)[0] ?? ''
       content = content.slice(head.length)
     }
-    if (!tail && after?.isText && /^[ \t]/.test(after.text!) && after.marks.some(emphasisMark)) {
+    if (!tail && after?.isText && /^[^\S\r\n]/.test(after.text!) && after.marks.some(emphasisMark)) {
       tail = Array.from(content).at(-1) ?? ''
       content = content.slice(0, content.length - tail.length)
     }
@@ -250,7 +250,23 @@ export function serializeInlineFragment(fragment: Fragment): string {
 }
 
 export function serializeBlock(node:Node){return sourceSerializer.serialize(markdownSchema.nodes.doc.create(null,node))}
-export function serializeCell(node:Node){return escapeUnescapedPipes(markdownSerializer.serialize(markdownSchema.nodes.doc.create(null,node.content)).replace(/\\\n/g,'<br>').replace(/\n/g,'<br>'))}
+
+/** GFM trims the raw cell before inline parsing, which decodes entities. */
+export function escapeCellEdgeWhitespace(text: string) {
+  return text.replace(/^\s+|\s+$/g, boundaryEntity)
+}
+
+export function serializeCell(node: Node) {
+  const doc = markdownSchema.nodes.doc.create(null, node.content)
+  // The ordinary serializer expels whitespace from emphasis. A cell can
+  // retain that whitespace inside its marks as entities after a row edit.
+  const markedWhitespace = node.content.content.some(block => block.content.content.some(inline =>
+    inline.isText && inline.text !== inline.text!.trim() && inline.marks.some(emphasisMark)))
+  const text = markedWhitespace
+    ? escapedSourceSerializer.serialize(wrapFormattingInLinks(doc))
+    : markdownSerializer.serialize(doc)
+  return escapeUnescapedPipes(escapeCellEdgeWhitespace(text.replace(/\\\n/g, '<br>').replace(/\n/g, '<br>')))
+}
 export function serializeTable(node:Node){
   const lines:string[]=[]
   node.forEach((row,_,i)=>{
@@ -305,7 +321,7 @@ export function patchContainedTables(old:Node,next:Node,raw:string):string|null 
     const map=maps[change.ordinal]
     if(!map)return null
     const selected=lines.slice(map[0],map[1])
-    const prefixes=selected.map(line=>line.match(/^[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?/)![0])
+    const prefixes=selected.map(tableContainerPrefix)
     const bare=selected.map((line,i)=>line.slice(prefixes[i].length)).join('\n').replace(/\r/g,'')
     const patched=patchTable(change.before,change.after,bare)??serializeTable(change.after)
     const continuation=prefixes[1]??prefixes[0].replace(/[-+*]|\d+[.)]/g,m=>' '.repeat(m.length))

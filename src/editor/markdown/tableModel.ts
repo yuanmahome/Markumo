@@ -10,6 +10,12 @@ export interface TableBlockModel {
   from: number; to: number; source: string; rows: TableRow[]
   align: ('left' | 'center' | 'right')[]
 }
+
+/** The prefix of a line already identified as part of a nested table. */
+export function tableContainerPrefix(line: string) {
+  return /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d+[.)])[ \t]+)*/.exec(line)![0]
+}
+
 /** GFM pipes split cells unless escaped (including pipes inside code spans). */
 export function tableRow(text: string, from: number): TableRow {
   const boundaries: number[] = [-1]
