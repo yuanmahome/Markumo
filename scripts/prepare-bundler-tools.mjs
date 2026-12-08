@@ -46,6 +46,6 @@ if (platform === 'win32') {
 } else {
   await download('tauri-apps/binary-releases',274691722,path.join(cache,'AppRun-x86_64'),'f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f')
   await download('tauri-apps/binary-releases',576945544,path.join(cache,'linuxdeploy-07333c6-x86_64.AppImage'),'36a2d7e274d12e1050d0e9ecfe11d339ed54720b2bec464c286d53f8b07f5c62')
-  await download('linuxdeploy/linuxdeploy-plugin-appimage',602435573,path.join(cache,'linuxdeploy-plugin-appimage.AppImage'),'49d6a17160675a6bd1781699aae6bdf7692d98552e02a3671d2183d10547842e')
+  await download('linuxdeploy/linuxdeploy-plugin-appimage',817812036,path.join(cache,'linuxdeploy-plugin-appimage.AppImage'),'31e9f25d8f6169cd27cf443facf36232f95a47dd890b007adcda375cacc1b098')
 }
 console.log(`Prepared verified ${platform} Tauri bundler tools`)
