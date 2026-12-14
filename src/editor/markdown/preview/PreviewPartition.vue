@@ -48,6 +48,7 @@ const props = defineProps<{
 const defaults = defaultMarkdownTypography()
 const settings = computed(() => props.typography || defaults)
 const emit = defineEmits<{
+  (e: 'navigate', href: string): void
   (e: 'scroll-line', line: number): void
   (e: 'edit-image', from: number, snapshot: string): void
 }>()
@@ -171,6 +172,11 @@ const rendered = computed(() => {
   const environment: PreviewEnvironment = { slots: [], references: { ...props.references } }
   const tokens = md.parse(currentText, environment)
   for (const token of tokens) {
+    for (const child of token.children || []) {
+      if (child.type !== 'link_open') continue
+      const href = child.attrGet('href')
+      if (typeof href === 'string' && href && !/^[/\\]|:|[\0\r\n]/.test(href)) child.attrSet('data-md-link', href)
+    }
     if (token.map && token.nesting === 1 && token.level === 0) {
       token.attrSet('data-source-line', String(token.map[0] + 1))
     }
@@ -491,7 +497,9 @@ function onContentClick(event: MouseEvent) {
   if (anchor) {
     event.preventDefault()
     if (event.ctrlKey || event.metaKey) {
-      void openMarkdownLink(anchor.getAttribute('href') || '')
+      const local = anchor.dataset.mdLink
+      if (local && !/^[/\\]|:|[\0\r\n]/.test(local)) emit('navigate', local)
+      else void openMarkdownLink(anchor.getAttribute('href') || '')
     }
   }
 }

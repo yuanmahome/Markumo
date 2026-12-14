@@ -41,6 +41,7 @@ const loadLiveEditor = () => import('../markdown/wysiwyg/MarkdownEditorControlle
 interface CachedDocument {
   meta: EditorDocument
   state: EditorState
+  transferredUnsaved?: boolean
   baseline: Text
   baselineEndings: LineEndingSnapshot
   endings: ReturnType<typeof lineEndings>
@@ -345,6 +346,8 @@ export class DocumentManager {
       complete: (file: FileMetadata) => {
         if (this.disposed || this.records.get(id) !== record) return false
         const previousName = record.meta.name
+        record.transferredUnsaved = false
+        record.meta.awaitingRecoveryEdit = false
         record.baseline = state.doc
         record.baselineEndings = record.endings.snapshot(state)
         this.effects(record,[savedLineBaseline.of(savedLines)])
@@ -547,7 +550,7 @@ export class DocumentManager {
     const replaced = group.open(id, preview && !record?.meta.dirty, canReplace)
     if (replaced) this.release(replaced)
     if (activatePane) this.activePane = targetPane
-    if (previousId !== id) this.showActive(targetPane)
+    if (previousId !== id) this.showActive(targetPane, activatePane)
     this.notify()
     return true
   }
@@ -594,6 +597,16 @@ export class DocumentManager {
     return seed.id
   }
 
+  // A handoff contains the edited body, not the last saved disk snapshot.
+  markTransferredDirty(id: string) {
+    const record = this.records.get(id)
+    if (!record || record.meta.kind === 'javaClass') return false
+    record.transferredUnsaved = true
+    record.meta.dirty = true
+    this.pin(id)
+    return true
+  }
+
   /** Replace the canonical text with a recovered body. The disk baseline and
    * last disk version are kept, so the result stays dirty and a later save is
    * an explicit user action against that exact version. */
@@ -607,6 +620,7 @@ export class DocumentManager {
     })
     if (mode && ['live', 'source', 'split'].includes(mode)) this.setMarkdownMode(id, mode)
     record.meta.dirty = true
+    record.meta.awaitingRecoveryEdit = true
     this.pin(id)
     this.notify()
     return true
@@ -909,7 +923,7 @@ export class DocumentManager {
     this.captureScroll(resolved)
     this.destroyView(resolved)
     this.hosts.set(resolved, parent)
-    this.showActive(resolved)
+    this.showActive(resolved, this.activePane === resolved)
   }
 
   splitEditor(): boolean {
@@ -1374,7 +1388,8 @@ export class DocumentManager {
   private accept(record: CachedDocument, state: EditorState, docChanged: boolean) {
     record.state = state
     if (docChanged) {
-      record.meta.dirty = !state.doc.eq(record.baseline) || !record.endings.equal(state, record.baselineEndings)
+      record.meta.awaitingRecoveryEdit = false
+      record.meta.dirty = !!record.transferredUnsaved || !state.doc.eq(record.baseline) || !record.endings.equal(state, record.baselineEndings)
       record.meta.charCount = state.doc.length
       // Drop stale scroll snapshotText references to superseded document versions
       for (const paneState of Object.values(record.panes)) {
@@ -1491,7 +1506,7 @@ export class DocumentManager {
     this.effects(record, [record.markdownMode.reconfigure([])])
     if (this.paneGroup(resolved).activeId === id) {
       this.destroyView(resolved)
-      this.showActive(resolved)
+      this.showActive(resolved, this.activePane === resolved)
     }
     this.notify()
     return true

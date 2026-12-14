@@ -25,6 +25,7 @@ export interface EditorDocument {
   lastDiskVersion: string | null
   fileToken?: string
   dirty: boolean
+  awaitingRecoveryEdit?: boolean
   pinned: boolean
   mode?: MarkdownMode
   encoding: string

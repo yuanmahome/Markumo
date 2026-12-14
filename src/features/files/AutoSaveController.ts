@@ -43,7 +43,7 @@ export class AutoSaveController {
       const version = this.failureVersion(doc.id)
       if (!doc.dirty || (this.failures.has(doc.id) && this.failures.get(doc.id)!.version !== version)) this.failures.delete(doc.id)
       const retryAt = this.failures.get(doc.id)?.retryAt ?? 0
-      if (!doc.dirty || !doc.fileToken || doc.readOnly || retryAt === Infinity || this.files.external.blocked(doc.id)) { this.pending.delete(doc.id); continue }
+      if (!doc.dirty || doc.awaitingRecoveryEdit || !doc.fileToken || doc.readOnly || retryAt === Infinity || this.files.external.blocked(doc.id)) { this.pending.delete(doc.id); continue }
       const text = this.manager.getState(doc.id)?.doc
       if (text && this.pending.get(doc.id)?.text !== text) this.pending.set(doc.id, { text, due: Math.max(Date.now() + this.delay, retryAt) })
     }

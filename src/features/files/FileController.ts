@@ -90,7 +90,7 @@ export class FileController {
   }
   async autoSave(id: string): Promise<'saved' | 'changed' | 'failed' | 'skipped'> {
     const doc = this.manager.metadata(id)
-    if (!doc?.fileToken || doc.kind === 'javaClass' || !doc.dirty || doc.readOnly || this.manager.isComposing || this.workspaceBusy || this.saving.has(id) || this.external.checking(id)) return 'skipped' as const
+    if (!doc?.fileToken || doc.awaitingRecoveryEdit || doc.kind === 'javaClass' || !doc.dirty || doc.readOnly || this.manager.isComposing || this.workspaceBusy || this.saving.has(id) || this.external.checking(id)) return 'skipped' as const
     const result = await this.performSave(id, false, undefined, undefined, true)
     if (result.code === 'saved') return 'saved'
     if (result.code === 'changed') return 'changed'
@@ -264,8 +264,12 @@ export class FileController {
       this.notify('请先保存修改并完成输入，再用其他编码重开。'); return
     }
     try {
+      const original = this.manager.getState(doc.id)?.doc
       const file = await this.gateway.reopen(doc.fileToken, encoding)
-      if (!this.manager.reloadFile(doc.id, file, force)) {
+      if (this.manager.metadata(doc.id)?.fileToken !== doc.fileToken ||
+          this.manager.getState(doc.id)?.doc !== original || this.saving.has(doc.id) ||
+          this.manager.metadata(doc.id)?.lastDiskVersion !== doc.lastDiskVersion ||
+          !this.manager.reloadFile(doc.id, file, force)) {
         if (file.token !== doc.fileToken) await this.gateway.release(file.token).catch(() => {})
         this.notify('重开期间文档已修改，保留现有编辑内容。')
       } else {

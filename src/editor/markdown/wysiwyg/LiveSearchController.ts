@@ -249,7 +249,14 @@ export class LiveSearchController {
     tr.setMeta('isolated', true)
     this.view.dispatch(tr)
 
-    // After replace, plugin apply recomputes matches
+    // Skip matches inside the replacement itself (e.g. cat -> cats).
+    const next = this.pluginState
+    if (next?.matches.length) {
+      const end = tr.mapping.map(match.to, 1)
+      const index = next.matches.findIndex(item => item.from >= end &&
+        (match.from !== match.to || item.from > match.from))
+      this.setCurrentIndex(index < 0 ? 0 : index)
+    }
     if (this.syncTimer) clearTimeout(this.syncTimer)
     this.syncTimer = setTimeout(() => {
       this.updateCount()

@@ -123,7 +123,20 @@ export class RecoveryController {
     const now = Date.now()
     for (const doc of this.manager.openedDocuments) {
       seen.add(doc.id)
-      if (!this.eligible(doc)) { this.pending.delete(doc.id); continue }
+      if (!this.eligible(doc)) {
+        const pending = this.pending.delete(doc.id)
+        if (!doc.dirty && (pending || this.claims.has(doc.id))) {
+          // Undo to disk must retire the old draft even if the tab closes immediately.
+          this.bumpGeneration(doc.id)
+          this.lastSaved.delete(doc.id)
+          this.savedSummaries.delete(doc.id)
+          this.failed.delete(doc.id)
+          const claim = this.claims.get(doc.id)
+          this.claims.delete(doc.id)
+          if (claim) this.flushing = this.flushing.then(async () => { await this.removeSnapshot(claim.recordId) })
+        }
+        continue
+      }
       const text = this.manager.getState(doc.id)?.doc
       if (!text || this.failed.get(doc.id) === text || this.lastSaved.get(doc.id) === text) { this.pending.delete(doc.id); continue }
       const current = this.pending.get(doc.id)
@@ -145,7 +158,7 @@ export class RecoveryController {
 
   async protectHandoff(id:string) {
     const doc=this.manager.metadata(id)
-    if(!doc?.dirty)return
+    if(!doc?.dirty || doc.encoding === 'Hex')return
     await this.flushForClose()
     if(this.lastSaved.get(id)!==this.manager.getState(id)?.doc)throw Error('未保存文档尚未获得恢复保护')
   }

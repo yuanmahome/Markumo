@@ -972,6 +972,10 @@ export function useAppShell() {
   }
 
   function closeDocById(id: string, pane: string = manager.activePane, queued = false) {
+    if (!queued && pendingClose?.kind === 'document') {
+      tabCloseQueue.push({ id, pane })
+      return false
+    }
     if (!queued) tabCloseQueue = []
     if (fileBusy.value) {
       toast('文件操作进行中，请稍后关闭。')
@@ -1056,7 +1060,7 @@ export function useAppShell() {
     if (!pending || fileBusy.value || manager.isComposing) return
     if (pending.kind === 'reopen') {
       const saved = await saveDoc(pending.id)
-      if (saved) {
+      if (saved && manager.activeId === pending.id && !manager.metadata(pending.id)?.dirty) {
         discardRef.value?.close()
         pendingClose = null
         fileBusy.value = true
@@ -1389,10 +1393,9 @@ export function useAppShell() {
       }
       incomingId=docId
 
-      // `restoreRecoveredText` applies the transferred body without adding an
-      // undo step and marks the document dirty, which is exactly the state the
-      // source had (its undo history stays behind by design).
-      if (payload.dirty) manager.restoreRecoveredText(docId, payload.text)
+      if (payload.dirty && payload.fileToken && !manager.markTransferredDirty(docId)) {
+        throw Error('无法保留未保存状态，已取消移交')
+      }
       if (payload.markdownMode) {
         manager.setMarkdownMode(docId, payload.markdownMode as MarkdownMode, pane)
       }

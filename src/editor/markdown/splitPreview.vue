@@ -2,7 +2,7 @@
   <div ref="root" class="split-preview-pane" role="region" aria-label="Markdown 只读预览" @scroll="onScroll">
     <div :style="{ height: `${top}px` }" aria-hidden="true"></div>
     <section v-for="item in visible" :key="item.index" :ref="el => observe(el as Element | null, item.index)" :data-group="item.index">
-      <PreviewPartition v-if="item.group.to - item.group.from <= 131072" :content="content.slice(item.group.from, item.group.to)" :references="references" :scroll-root="root" :resources="resources" :resource-key="resourceKey" :typography="typography" :image-border="imageBorder" @edit-image="(from, snapshot) => snapshot === content.slice(item.group.from, item.group.to) && emit('edit-image', from + item.group.from, content)" />
+      <PreviewPartition v-if="item.group.to - item.group.from <= 131072" @navigate="emit('navigate', $event)" :content="renderedSource.slice(item.group.from, item.group.to)" :references="references" :scroll-root="root" :resources="resources" :resource-key="resourceKey" :typography="typography" :image-border="imageBorder" @edit-image="(from, snapshot) => renderedSource === content && snapshot === content.slice(item.group.from, item.group.to) && emit('edit-image', from + item.group.from, content)" />
       <div v-else class="preview-local-budget" role="status">此结构超出单次排版预算，源码完整保留。<button @click="emit('scroll-line', item.group.line)">定位源码</button></div>
     </section>
     <div :style="{ height: `${bottom}px` }" aria-hidden="true"></div>
@@ -17,8 +17,9 @@ import type { PreviewGroup, StructureBatch } from './preview/structure'
 import type { MarkdownResources } from './images'
 import type { MarkdownTypography } from './wysiwyg/contracts'
 const props = defineProps<{ content: string; resources?: MarkdownResources; resourceKey?: string; imageBorder?: boolean; typography?: MarkdownTypography }>()
-const emit = defineEmits<{ (e:'scroll-line',line:number):void; (e:'edit-image',from:number,snapshot:string):void }>()
+const emit = defineEmits<{ (e:'navigate',href:string):void; (e:'scroll-line',line:number):void; (e:'edit-image',from:number,snapshot:string):void }>()
 const root = ref<HTMLElement | null>(null), groups = shallowRef<PreviewGroup[]>([]), references = shallowRef<Record<string, unknown>>({})
+const renderedSource = ref('')
 const totalLines = ref(1)
 const complete = ref(false), failure = ref(''), revision = ref(0), start = ref(0), end = ref(0)
 let heights = new HeightIndex(), worker: Worker | undefined, resize: ResizeObserver | undefined, disposed = false
@@ -69,14 +70,26 @@ function syncScroll(line: number) {
   updateWindow()
 }
 watch(() => props.content, async source => {
-  worker?.terminate(); resize?.disconnect()
-  groups.value = []; heights = new HeightIndex(); references.value = {}; start.value = end.value = 0; complete.value = false; failure.value = ''
-  if (!source) { complete.value = true; return }
+  worker?.terminate()
+  worker = undefined
+  failure.value = ''
+  let firstBatch = true
+  function reset() {
+    renderedSource.value = source
+    groups.value = []
+    heights = new HeightIndex()
+    references.value = {}
+    start.value = end.value = 0
+    firstBatch = false
+  }
+  if (!source) { reset(); complete.value = true; return }
   const task = new Worker(new URL('./preview/structure.worker.ts', import.meta.url), { type: 'module' })
   worker = task
   task.onmessage = async (event: MessageEvent<StructureBatch & { error?: string }>) => {
     if (disposed || task !== worker) return
-    if (event.data.error) { failure.value = event.data.error; task.terminate(); return }
+    if (event.data.error) { complete.value = false; failure.value = event.data.error; task.terminate(); return }
+    // Keep the previous source and its matching offsets visible until the new index arrives.
+    if (firstBatch) reset()
     const batch = event.data
     totalLines.value = batch.lines
     for (const group of batch.groups) heights.append(Math.max(28, (group.endLine - group.line) * 24))
@@ -87,7 +100,7 @@ watch(() => props.content, async source => {
     await nextTick()
     if (pendingLine !== undefined) syncScroll(pendingLine)
   }
-  task.onerror = () => { failure.value = '结构索引失败，请在源码侧继续编辑。'; task.terminate() }
+  task.onerror = () => { if (task !== worker) return; complete.value = false; failure.value = '结构索引失败，请在源码侧继续编辑。'; task.terminate() }
   task.postMessage(source)
   await nextTick(); updateWindow()
 }, { immediate: true })

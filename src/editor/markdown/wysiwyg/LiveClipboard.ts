@@ -175,7 +175,7 @@ export class LiveClipboard {
     return state.selection.empty && this.settings().copyWholeLine ? lineSelection(state) : state.selection
   }
 
-  content(state = this.view.state) {
+  content(state = this.view.state, cut = false) {
     const selection = this.selection(state)
     if (selection.empty) return null
     const slice = selection.content()
@@ -264,8 +264,14 @@ export class LiveClipboard {
         if (node.isTextblock && !node.attrs.editorTrailing) textblocks++
       })
     }
+    let formattedCut = false
+    if (cut && !crossesBlocks && !singleCell && !acrossCells) {
+      selected.descendants(node => {
+        if (node.marks.length || node.isInline && !node.isText) formattedCut = true
+      })
+    }
     const useMarkdown =
-      !singleCell && !acrossCells && (table || (this.settings().copyAcrossBlocks && (crossesBlocks || textblocks > 1)))
+      !singleCell && !acrossCells && (table || formattedCut || (full && textblocks <= 1 && markdown !== plain) || (this.settings().copyAcrossBlocks && (crossesBlocks || textblocks > 1)))
     return { selection, markdown, plain, html, text: useMarkdown ? markdown : plain }
   }
 
@@ -277,7 +283,7 @@ export class LiveClipboard {
       event.preventDefault()
       return true
     }
-    const content = this.content()
+    const content = this.content(this.view.state, cut)
     if (!content || !event.clipboardData) return false
     event.preventDefault()
     event.clipboardData.setData('text/plain', content.text)
@@ -326,6 +332,16 @@ export class LiveClipboard {
   }
 
   pasteMarkdownText(rawText: string) {
+    // A rapid click then paste can precede the browser's selectionchange event.
+    const native = this.view.dom.ownerDocument.getSelection()
+    const caret = native?.focusNode
+    if (native?.isCollapsed && caret && this.view.hasFocus() && this.view.dom.contains(caret) &&
+        caret.parentElement?.closest('td,th') && this.view.state.selection instanceof TextSelection) {
+      const pos = this.view.posAtDOM(caret, native.focusOffset)
+      if (pos >= 0 && pos !== this.view.state.selection.head && this.view.state.doc.resolve(pos).parent.isTextblock) {
+        this.view.dispatch(this.view.state.tr.setSelection(TextSelection.create(this.view.state.doc, pos)))
+      }
+    }
     const state = this.view.state
     const text = rawText.replace(/\r\n?/g, '\n')
     if (!text) return
@@ -337,6 +353,19 @@ export class LiveClipboard {
 
     const bridge = this.bridge()
     const { $from, $to } = state.selection
+
+    // A GFM cell cannot contain extra paragraphs. Keep all lines inside it.
+    if ($from.sameParent($to) && text.includes('\n') && $from.depth >= 2 &&
+        ['cell', 'header_cell'].includes($from.node(-1).type.spec.tableRole || '')) {
+      const parts: Node[] = []
+      for (const [i, line] of text.split('\n').entries()) {
+        if (i) parts.push(state.schema.nodes.html_inline.create({ source: '<br>' }))
+        if (line) parts.push(state.schema.text(line))
+      }
+      this.view.dispatch(state.tr.replaceSelection(new Slice(Fragment.fromArray(parts), 0, 0))
+        .setMeta('isolated', true).scrollIntoView())
+      return
+    }
 
     // Single-line paste inside one textblock: try localized source patch first so both
     // the pasted Markdown spelling AND all surrounding block syntax remain untouched!
@@ -513,7 +542,7 @@ export class LiveClipboard {
       }
       return
     }
-    const content = this.content(state)
+    const content = this.content(state, operation === 'cut')
     if (!content) return
     if (operation === 'markdown') await textClipboard.writeText(content.markdown)
     else if (operation === 'html') await textClipboard.writeText(content.html)

@@ -4,7 +4,7 @@
     <PdfViewer v-if="doc?.kind === 'pdf'" :key="`${doc.id}:${doc.fileToken}:${doc.lastDiskVersion}:${pane}`" :doc="doc" :pane="pane" :state="manager.mediaViewState(doc.id, pane)" @metadata="(media, version) => doc && manager.updateMediaMetadata(doc.id, media, version)" />
     <div v-show="doc && !isMedia(doc)" ref="host" class="editor-host" :style="hostStyle" @scroll.capture="onEditorScroll"></div>
     <div v-if="currentMode === 'split'" class="split-resizer" role="separator" aria-label="调整 Markdown 双栏比例" aria-orientation="vertical" :aria-valuenow="Math.round(splitRatio * 100)" :aria-valuemin="20" :aria-valuemax="80" tabindex="0" title="拖动调整双栏比例" @keydown.left.prevent="splitRatio = Math.max(.2, splitRatio - .05)" @keydown.right.prevent="splitRatio = Math.min(.8, splitRatio + .05)" @mousedown.prevent="startSplitResize"></div>
-    <SplitPreview v-if="currentMode === 'split'" ref="preview" :style="previewStyle" :typography="manager.getMarkdownTypography()" :image-border="manager.getMarkdownTypography().imageBorder" :content="text" :resources="resources" :resource-key="`${doc?.fileToken||''}|${doc?.path||''}`" @scroll-line="onPreviewScroll" @edit-image="editImage" />
+    <SplitPreview v-if="currentMode === 'split'" :key="doc?.id" ref="preview" @navigate="navigatePreview" :style="previewStyle" :typography="manager.getMarkdownTypography()" :image-border="manager.getMarkdownTypography().imageBorder" :content="text" :resources="resources" :resource-key="`${doc?.fileToken||''}|${doc?.path||''}`" @scroll-line="onPreviewScroll" @edit-image="editImage" />
     <ClassHexPanel v-if="doc?.kind === 'javaClass'" :key="doc.id" :doc="doc" :files="files" />
     <EmptyEditorPane v-if="!doc" @new-doc="newDocument" @quick-open="quickOpen" />
   </div>
@@ -13,6 +13,7 @@
 import { computed, onMounted, onBeforeUnmount, ref, watch, nextTick } from 'vue'
 import { isMedia } from '../../features/files/media'
 import { ImageViewer, PdfViewer } from '../viewers/asyncViewers'
+import { extractOutline } from '../../editor/outline/outlineService'
 import SplitPreview from '../../editor/markdown/splitPreview.vue'
 import type { DocumentManager, Pane } from '../../editor/core/DocumentManager'
 import type { EditorDocument } from '../../types'
@@ -72,6 +73,23 @@ function startSplitResize(_e: MouseEvent) {
 }
 
 const resources = computed(() => props.doc ? props.manager.getState(props.doc.id)?.facet(markdownResources) : undefined)
+
+function navigatePreview(href: string) {
+  const id = props.doc?.id
+  if (!id || props.manager.isComposing) return
+  if (!href.startsWith('#')) {
+    window.dispatchEvent(new CustomEvent('markdown-open-relative', { detail: { id, href, pane: props.pane } }))
+    return
+  }
+  let slug: string
+  try { slug = decodeURIComponent(href.slice(1)).toLowerCase() } catch { return }
+  const heading = extractOutline(props.doc, props.manager.getState(id))
+    .find(item => item.kind === 'heading' && item.name.toLowerCase().replace(/\s+/g, '-') === slug)
+  if (!heading) return
+  props.manager.focusPane(props.pane, false)
+  props.manager.revealPosition(id, heading.lineNumber, 1, 'start')
+  preview.value?.syncScroll(heading.lineNumber)
+}
 
 function editImage(from: number, snapshot: string) {
   const id = props.doc?.id, state = id && props.manager.getState(id)
