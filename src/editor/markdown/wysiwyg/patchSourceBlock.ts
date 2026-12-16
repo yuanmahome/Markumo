@@ -126,7 +126,7 @@ export function decodedText(raw: string, verbatim = false, indent = '') {
 /** Map source/display coordinates using the same sparse lexical boundaries as
  * text patches. Delimiters and stripped indentation map to the nearest text
  * edge; entities are indivisible. No map survives the current call/revision. */
-export function sourceTextPosition(node: Node, raw: string, position: number, reverse = false) {
+export function sourceTextPosition(node: Node, raw: string, position: number, reverse = false, bias: -1 | 1 = 1) {
   const ranges: {
     from: number
     to: number
@@ -277,6 +277,10 @@ export function sourceTextPosition(node: Node, raw: string, position: number, re
       break
     }
   })
+  if (!reverse && bias < 0) {
+    const end = ranges.find(range => position === range.to)
+    if (end) return end.source(position)
+  }
   for (const range of ranges) {
     if (reverse && position >= range.start && position <= range.end) {
       return Math.max(range.from, Math.min(range.to, range.display(position)))
@@ -353,6 +357,57 @@ function expandEnclosingDelimiters(raw: string, start: number, end: number): Arr
   return candidates
 }
 
+export function patchParagraphSplit(before: Node, left: Node, right: Node, raw: string, separator: string, environment: Record<string, unknown>) {
+  const position = left.content.size
+  const from = sourceTextPosition(before, raw, position, false, -1)
+  const to = sourceTextPosition(before, raw, position)
+  const candidates = [[raw.slice(0, to), raw.slice(to)]]
+  if (from !== to) candidates.push([raw.slice(0, from), raw.slice(from)])
+
+  // A split inside one marked run needs a closing delimiter on the left and
+  // an opening delimiter on the right. Reuse the author's spelling when it fits.
+  const { node, offset } = before.childAfter(position)
+  if (node?.isText && node.marks.length && offset < position) {
+    const start = sourceTextPosition(before, raw, offset)
+    const end = sourceTextPosition(before, raw, offset + node.nodeSize, false, -1)
+    for (const [open, close] of expandEnclosingDelimiters(raw, start, end)) {
+      if (open === start || close === end) continue
+      const opening = raw.slice(open, start), closing = raw.slice(end, close)
+      const head = raw.slice(0, to), tail = raw.slice(to)
+      candidates.push([head + closing, opening + tail])
+      if (!opening.startsWith('`')) {
+        const leftEdge = head.replace(/[ \t]+$/, escapeCellEdgeWhitespace)
+        const rightEdge = tail.replace(/^[ \t]+/, escapeCellEdgeWhitespace)
+        if (leftEdge !== head || rightEdge !== tail) candidates.push([leftEdge + closing, opening + rightEdge])
+      }
+    }
+  }
+
+  for (const [a, b] of candidates) {
+    // Literal spaces at the new paragraph edges would be trimmed on reopen.
+    const encodedLeft = a.replace(/[ \t]+$/, escapeCellEdgeWhitespace)
+    const encodedRight = b.replace(/^[ \t]+/, escapeCellEdgeWhitespace)
+    for (const head of new Set([a, encodedLeft])) {
+      for (const tail of new Set([b, encodedRight])) {
+        const parsed = parseMarkdown(head + separator + tail, environment)
+        if (parsed.blocks.length === 2 && parsed.blocks[0].raw === head && parsed.blocks[1].raw === tail &&
+            sameBlockSemantics(parsed.blocks[0].node, left) && sameBlockSemantics(parsed.blocks[1].node, right)) {
+          return [head, tail] as const
+        }
+      }
+    }
+  }
+}
+
+export function patchParagraphJoin(left: string, right: string, node: Node, environment: Record<string, unknown>) {
+  const a = left.replace(/[ \t]+$/, '')
+  const b = right.replace(/^[ \t]+/, '')
+  for (const raw of new Set([left + right, a + right, left + b, a + b])) {
+    const { blocks } = parseMarkdown(raw, environment)
+    if (blocks.length === 1 && blocks[0].raw === raw && sameBlockSemantics(blocks[0].node, node)) return raw
+  }
+}
+
 /**
  * Tolerant raw-offset alignment for one textblock. Inline atoms (math, footnote refs, images,
  * HTML) and source markup (delimiters, escapes, `>` prefixes) occupy raw bytes that the
@@ -405,6 +460,7 @@ function patchInlineSubrange(
   aContentOffset: number,
   raw: string,
   inTable: boolean,
+  eol: string,
   accepts: (candidate: string) => boolean
 ): string | null {
   if (!a.isTextblock || !b.isTextblock || !a.sameMarkup(b) || a.type.spec.code) return null
@@ -428,6 +484,7 @@ function patchInlineSubrange(
   if (inTable) {
     replacement = escapeUnescapedPipes(replacement.replace(/\\\n/g, '<br>').replace(/\n/g, '<br>'))
   }
+  replacement = replacement.replace(/\r?\n/g, eol)
 
   const exactStart = sourceTextPosition(beforeBlock, raw, aContentOffset + startA)
   const exactEnd = sourceTextPosition(beforeBlock, raw, aContentOffset + endA)
@@ -509,7 +566,8 @@ export function patchSourceBlock(
   before: Node,
   after: Node,
   raw: string,
-  environment: Record<string, unknown>
+  environment: Record<string, unknown>,
+  eol = raw.match(/\r?\n/)?.[0] ?? '\n',
 ): string | null {
   const accepts = (candidate: string) => {
     try {
@@ -594,14 +652,14 @@ export function patchSourceBlock(
         const end = variant.offset(at + to)
         if (start === null || end === null) continue
         const insert = a.text!.slice(from, change.from) + change.insert + a.text!.slice(change.to, to)
-        const direct = raw.slice(0, start) + insert.replace(/\n/g, '\n' + variant.indent) + raw.slice(end)
+        const direct = raw.slice(0, start) + insert.replace(/\r?\n/g, eol + variant.indent) + raw.slice(end)
         if (accepts(direct)) return direct
 
-        const minEscaped = minimalLiteral(insert, verbatim, !!difference.inTable).replace(/\n/g, '\n' + variant.indent)
+        const minEscaped = minimalLiteral(insert, verbatim, !!difference.inTable).replace(/\r?\n/g, eol + variant.indent)
         const minCandidate = raw.slice(0, start) + minEscaped + raw.slice(end)
         if (minCandidate !== direct && accepts(minCandidate)) return minCandidate
 
-        const fullEscaped = fullLiteral(insert, verbatim, !!difference.inTable).replace(/\n/g, '\n' + variant.indent)
+        const fullEscaped = fullLiteral(insert, verbatim, !!difference.inTable).replace(/\r?\n/g, eol + variant.indent)
         const fullCandidate = raw.slice(0, start) + fullEscaped + raw.slice(end)
         if (fullCandidate !== minCandidate && fullCandidate !== direct && accepts(fullCandidate)) return fullCandidate
 
@@ -649,7 +707,7 @@ export function patchSourceBlock(
   if (a.isTextblock && b.isTextblock && a.sameMarkup(b)) {
     // `difference.offset` is already the content-relative position of the changed
     // textblock inside `before`, so it is the base for raw-source mapping.
-    const subrangePatched = patchInlineSubrange(before, a, b, difference.offset, raw, !!difference.inTable, accepts)
+    const subrangePatched = patchInlineSubrange(before, a, b, difference.offset, raw, !!difference.inTable, eol, accepts)
     if (subrangePatched !== null) return subrangePatched
   }
 

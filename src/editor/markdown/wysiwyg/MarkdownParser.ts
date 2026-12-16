@@ -7,6 +7,7 @@ import { markdownSchema as s } from './MarkdownSchema'
 import { parseControlledImageHtml } from './imageHtml'
 import { installMarkdownMath, mathBlockParts, mathClosingDelimiter } from '../mathSemantics'
 import { blankLineRanges, markdownBlockEnd } from '../blankLines'
+import { frontMatterEnd } from '../frontmatter/frontMatterParser'
 
 export const tokenizer = new MarkdownIt('commonmark', {html:true,linkify:true}).enable(['table','strikethrough','linkify'])
 installCjkEmphasis(tokenizer)
@@ -276,8 +277,8 @@ function listWhitespaceEnd(source: string, from: number, end: number, literalEnd
 
 export function parseMarkdown(source:string, referenceEnvironment:Record<string,unknown> = {}, previous?:{blocks:readonly SourceBlock[];environment:Record<string,unknown>}) {
   const starts=[0]; for(let i=0;i<source.length;i++)if(source[i]==='\n')starts.push(i+1)
-  const yaml=/^---\n[\s\S]*?\n(?:---|\.\.\.)(?:\n|$)/.exec(source)
-  const scan=yaml ? yaml[0].replace(/[^\n]/g,' ') + source.slice(yaml[0].length) : source
+  const yamlEnd=frontMatterEnd(source)
+  const scan=yamlEnd ? source.slice(0,yamlEnd).replace(/[^\r\n]/g,' ') + source.slice(yamlEnd) : source
   const env: Record<string, unknown> = { ...referenceEnvironment, references: { ...referenceEnvironment.references as object } }
   const parsed=tokenizer.parse(scan,env)
   const definitions = referenceDefinitions.get(env) || []
@@ -296,7 +297,7 @@ export function parseMarkdown(source:string, referenceEnvironment:Record<string,
     }
   }
   const ranges:{from:number;to:number;raw?:boolean;isHtml?:boolean;label?:string;kind?:string}[]=[]
-  if(yaml)ranges.push({from:0,to:yaml[0].replace(/\n$/,'').length,raw:true,label:'YAML Front Matter'})
+  if(yamlEnd)ranges.push({from:0,to:markdownBlockEnd(source,0,yamlEnd),raw:true,label:'YAML Front Matter'})
   let level=0
   let topList:{range:typeof ranges[number];item?:{from:number;to:number;literalEnd:number}}|undefined
   const allTokens = [...parsed, ...definitions]

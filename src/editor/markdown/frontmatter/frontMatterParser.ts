@@ -41,6 +41,10 @@ export interface ParsedFrontMatter {
 
 const BLOCK_PATTERN = /^---(\r?\n)([\s\S]*?)(\r?\n)(?:---|\.\.\.)(\r?\n|$)/
 
+export function frontMatterEnd(source: string) {
+  return BLOCK_PATTERN.exec(source)?.[0].length ?? 0
+}
+
 /** Scan quotes before interpreting YAML punctuation or comments. */
 function scan(value: string): { code: string; parts: string[]; safe: boolean } {
   let quote = '', start = 0, end = value.length

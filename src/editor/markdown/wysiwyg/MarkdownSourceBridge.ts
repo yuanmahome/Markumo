@@ -3,9 +3,10 @@ import { parseMarkdown, sameBlockSemantics, type SourceBlock } from './MarkdownP
 import { patchTable, patchContainedTables, sameTables, serializeBlock, serializeEscapedBlock } from './MarkdownSerializer'
 import { isTrailingParagraph, withoutTrailingParagraph } from './TrailingParagraph'
 import { isBlankParagraphNode } from '../blankLines'
-import { patchSourceBlock, sourceTextPosition } from './patchSourceBlock'
+import { patchParagraphJoin, patchParagraphSplit, patchSourceBlock, sourceTextPosition } from './patchSourceBlock'
 import { textPatch, type SourcePatch } from './sourcePatch'
 import { parseFormattingSource } from './inlineFormatting'
+import { frontMatterEnd } from '../frontmatter/frontMatterParser'
 export { textPatch, type SourcePatch } from './sourcePatch'
 function containsTable(node:Node) {
   let found = false
@@ -32,16 +33,21 @@ interface PreparedSource { source: string; patch: SourcePatch | null; definition
 export class MarkdownSourceBridge {
   source:string; doc:Node; blocks:SourceBlock[]; tail:string; environment:Record<string,unknown>
   constructor(source:string,previous?:{blocks:readonly SourceBlock[];environment:Record<string,unknown>}){this.source=source;const parsed=parseMarkdown(source,{},previous);this.doc=parsed.doc;this.blocks=parsed.blocks;this.tail=parsed.tail;this.environment=parsed.environment}
-  /** Source typing in one ordinary textblock cannot change surrounding block
-   * boundaries without touching an EOL. Reparse that block in the existing
-   * reference environment; structural edits keep the full authoritative parse. */
+  /** Reparse isolated text blocks in the existing reference environment. */
   static fromSource(source:string,previous:MarkdownSourceBridge,change:SourcePatch|null){
     if(change&&!/[\r\n]/.test(change.insert)&&!/[\r\n]/.test(previous.source.slice(change.from,change.to))){
       const index=previous.blocks.findIndex(block=>!block.blank&&change.from>=block.from&&change.to<=block.to&&['paragraph','heading'].includes(block.node.type.name))
       if(index>=0){
         const old=previous.blocks[index],raw=old.raw.slice(0,change.from-old.from)+change.insert+old.raw.slice(change.to-old.from)
+        const next=previous.blocks[index+1], blankSeparator=/\r?\n[ \t]*\r?\n/
+        // Adjacent blocks can absorb a changed line without the edit touching
+        // a newline (e.g. a title on the next line of a link definition).
+        if((index>0&&!blankSeparator.test(old.prefix))||(next&&!blankSeparator.test(next.prefix))||
+          (/^---\r?\n/.test(source)&&previous.blocks[0]?.node.attrs.kind!=='yaml'&&frontMatterEnd(source))){
+          return new MarkdownSourceBridge(source,previous)
+        }
         const parsed=parseMarkdown(raw,previous.environment)
-        if(parsed.blocks.length===1&&parsed.blocks[0].node.type===old.node.type&&JSON.stringify(parsed.environment)===JSON.stringify(previous.environment)){
+        if(parsed.blocks.length===1&&parsed.blocks[0].raw===raw&&parsed.blocks[0].node.type===old.node.type&&JSON.stringify(parsed.environment)===JSON.stringify(previous.environment)){
           const delta=change.insert.length-(change.to-change.from),node=parsed.blocks[0].node
           const blocks=previous.blocks.map((block,at)=>at<index?block:at>index?{...block,from:block.from+delta,to:block.to+delta}:{...block,to:block.to+delta,raw,node:node.type.create({...node.attrs,sourceId:old.id},node.content,node.marks)})
           const next=Object.create(MarkdownSourceBridge.prototype) as MarkdownSourceBridge
@@ -58,6 +64,7 @@ export class MarkdownSourceBridge {
     const canonical = withoutTrailingParagraph(doc)
     const start = this.doc.content.findDiffStart(canonical.content)
     const end = this.doc.content.findDiffEnd(canonical.content)
+    const eol = this.source.match(/\r?\n/)?.[0] || '\n'
     if (start !== null && end && canonical.childCount === this.blocks.length) {
       const index = blockAt(this.blocks, start), old = this.blocks[index]
       const node = index < canonical.childCount ? canonical.child(index) : undefined
@@ -71,7 +78,7 @@ export class MarkdownSourceBridge {
           blocks: [{ ...old, from: 0, to: old.raw.length, prefix: '' }], tail: '', environment: this.environment,
         })
         const patch = inlinePatch ? { ...inlinePatch, from: inlinePatch.from - old.from, to: inlinePatch.to - old.from } : undefined
-        const prepared = local.prepareFull(this.doc.type.create(null, node), patch)
+        const prepared = local.prepareFull(this.doc.type.create(null, node), patch, undefined, eol)
         if (!prepared.definitionsChanged && prepared.bridge.blocks.length === 1 && !prepared.bridge.blocks[0].blank) {
           const delta = prepared.source.length - old.raw.length
           const source = this.source.slice(0, old.from) + prepared.source + this.source.slice(old.to)
@@ -86,9 +93,29 @@ export class MarkdownSourceBridge {
         }
       }
     }
-    return this.prepareFull(doc, inlinePatch)
+    const boundary = start === null || inlinePatch ? undefined : this.patchParagraphBoundary(canonical, blockAt(this.blocks, start), eol)
+    return this.prepareFull(doc, inlinePatch, boundary, eol)
   }
-  private prepareFull(doc:Node, inlinePatch?:SourcePatch): PreparedSource {
+  private patchParagraphBoundary(doc: Node, index: number, eol: string) {
+    const count = doc.childCount - this.doc.childCount
+    if (Math.abs(count) !== 1) return
+    const old = this.blocks[index]
+    const left = doc.maybeChild(index)
+    if (!old || old.blank || old.node.type.name !== 'paragraph' || left?.type !== old.node.type || left.attrs.sourceId !== old.id) return
+    if (count === 1) {
+      const right = doc.maybeChild(index + 1)
+      if (right?.type !== left.type || isBlankParagraphNode(left) || isBlankParagraphNode(right) ||
+        !left.content.append(right.content).eq(old.node.content)) return
+      const split = patchParagraphSplit(old.node, left, right, old.raw, eol + eol, this.environment)
+      if (split) return new Map([[left, split[0]], [right, split[1]]])
+    } else {
+      const right = this.blocks[index + 1]
+      if (!right || right.blank || right.node.type !== left.type || !old.node.content.append(right.node.content).eq(left.content)) return
+      const joined = patchParagraphJoin(old.raw, right.raw, left, this.environment)
+      if (joined !== undefined) return new Map([[left, joined]])
+    }
+  }
+  private prepareFull(doc:Node, inlinePatch?:SourcePatch, boundary?: ReadonlyMap<Node, string>, eol = this.source.match(/\r?\n/)?.[0] || '\n'): PreparedSource {
     const byId=new Map(this.blocks.map(b=>[b.id,b])),used=new Set<string>(),blocks:SourceBlock[]=[]
     // Remove only the source lines represented by editable gap paragraphs.
     // The remaining prefix is the original Markdown block separator, including
@@ -106,7 +133,6 @@ export class MarkdownSourceBridge {
     }
     const originalTail=separator+this.tail
     const tailGap={blanks:gapBlanks,tail:this.tail}
-    const eol=this.source.match(/\r?\n/)?.[0] || '\n'
     const entries:{node:Node;id:string;old?:SourceBlock;raw:string;blank:boolean}[]=[]
     let source='',definitionsChanged=false,inlineApplied=false
     doc.forEach(node=>{
@@ -165,7 +191,9 @@ export class MarkdownSourceBridge {
       // zero-byte gap keeps the ordinary path so typed delimiters stay literal.
       const promotingBlank=!!old?.blank&&!blank&&/[\r\n]/.test(old.raw)
       const patchBase=promotingBlank?old!.raw.replace(/(?:\r?\n)+$/,''):old?.raw
-      let raw=inlineRaw??(old?.node.eq(node)?old.raw:old?(patchSourceBlock(old.node,node,patchBase!,this.environment)??patchContainedTables(old.node,node,old.raw)??(node.type.name==='table'&&old.node.type===node.type?patchTable(old.node,node,old.raw):null)??serializeBlock(node)):serializeBlock(node))
+      const blockEol=old?.raw.match(/\r?\n/)?.[0] || eol
+      const serialize = (escaped = false) => (escaped ? serializeEscapedBlock(node) : serializeBlock(node)).replace(/\r?\n/g,blockEol)
+      let raw=inlineRaw??boundary?.get(node)??(old?.node.eq(node)?old.raw:old?(patchSourceBlock(old.node,node,patchBase!,this.environment,blockEol)??patchContainedTables(old.node,node,old.raw)??(node.type.name==='table'&&old.node.type===node.type?patchTable(old.node,node,old.raw):null)??serialize()):serialize())
       if(!old?.node.eq(node)){
         const matches = (value: string) => {
           const parsed = parseMarkdown(value, this.environment).doc
@@ -173,14 +201,14 @@ export class MarkdownSourceBridge {
         }
         if (['bullet_list', 'ordered_list'].includes(node.type.name) && !containsTable(node)) {
           if (!matches(raw)) {
-            raw = serializeBlock(node)
+            raw = serialize()
             if (!matches(raw)) {
-              raw = serializeEscapedBlock(node)
+              raw = serialize(true)
               if (!matches(raw)) throw new Error('列表结构无法保存为一致的 Markdown，已取消本次修改。')
             }
           }
         } else if (promotingBlank && !matches(raw)) {
-          const escaped = serializeEscapedBlock(node)
+          const escaped = serialize(true)
           if (matches(escaped)) raw = escaped
         }
         let hasTable=false
@@ -190,7 +218,7 @@ export class MarkdownSourceBridge {
           const expected=node.type.schema.nodes.doc.create(null,node)
           let restored=parseMarkdown(raw,this.environment).doc
           if(!sameTables(expected,restored)){
-            raw=serializeBlock(node)
+            raw=serialize()
             restored=parseMarkdown(raw,this.environment).doc
           }
           if(!sameTables(expected,restored))throw new Error('表格无法保存为可恢复的 Markdown，已取消本次修改。')
@@ -200,11 +228,10 @@ export class MarkdownSourceBridge {
       // block yet. Preserve its first typed '[' instead of serializing '\[';
       // otherwise a later completed link looks author-escaped. Prove the whole
       // paragraph semantics before accepting the unescaped spelling.
-      if(!old&&node.type.name==='paragraph'&&node.childCount&&node.content.content.every(child=>child.isText)){
+      if(!old&&!boundary?.has(node)&&node.type.name==='paragraph'&&node.childCount&&node.content.content.every(child=>child.isText)){
         const candidate=node.textContent,parsed=parseMarkdown(candidate,this.environment).doc,first=parsed.firstChild
         if(parsed.childCount===1&&first&&sameBlockSemantics(first,node))raw=candidate
       }
-      if(!old?.node.eq(node))raw=raw.replace(/\r?\n/g,old?.raw.match(/\r?\n/)?.[0] || eol)
       if(blank)raw=old?.blank&&old.node.eq(node)?old.raw:node.textContent+eol+eol
       entries.push({node,id,old,raw,blank})
       if(node.type.name==='protected_source' && !old?.node.eq(node) && (node.attrs.kind === 'reference' || old?.node.attrs.kind === 'reference' || /^\s*\[[^\]]+\]:/m.test(raw)))definitionsChanged=true

@@ -322,10 +322,12 @@ export function patchContainedTables(old:Node,next:Node,raw:string):string|null 
     if(!map)return null
     const selected=lines.slice(map[0],map[1])
     const prefixes=selected.map(tableContainerPrefix)
-    const bare=selected.map((line,i)=>line.slice(prefixes[i].length)).join('\n').replace(/\r/g,'')
-    const patched=patchTable(change.before,change.after,bare)??serializeTable(change.after)
+    const bare=selected.map((line,i)=>line.slice(prefixes[i].length)).join('\n')
+    const patched=patchTable(change.before,change.after,bare)
+    const eol=bare.match(/\r?\n/)?.[0] || '\n'
+    const table=patched??serializeTable(change.after).replace(/\n/g,eol)+(bare.endsWith('\r')?'\r':'')
     const continuation=prefixes[1]??prefixes[0].replace(/[-+*]|\d+[.)]/g,m=>' '.repeat(m.length))
-    const replacement=patched.split('\n').map((line,i)=>(prefixes[i]??continuation)+line).join('\n')
+    const replacement=table.split('\n').map((line,i)=>(prefixes[i]??continuation)+line).join('\n')
     const from=starts[map[0]],to=map[1]<lines.length?starts[map[1]]-1:raw.length
     raw=raw.slice(0,from)+replacement+raw.slice(to)
   }
