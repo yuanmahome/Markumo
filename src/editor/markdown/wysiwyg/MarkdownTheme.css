@@ -90,7 +90,13 @@ body.light .markdown-live { --text: #333; --bright: #333; --muted: #777; --line:
 .markdown-live .md-prose:not(.ProseMirror-focused) .md-heading-focused::before { display: none; }
 .markdown-live .md-local-source { display: inline; white-space: pre-wrap; overflow-wrap: anywhere; }
 .markdown-live .md-local-source-covered { display: none; }
-.markdown-live .md-inline-source-input { outline: none; cursor: text; user-select: text; }
+.markdown-live .md-inline-source-input {
+  outline: none;
+  cursor: text;
+  user-select: text;
+  /* Chromium defaults contenteditable to break-word, which keeps long paths in the intrinsic minimum width. */
+  overflow-wrap: anywhere;
+}
 .markdown-live .md-raw-strong { font-weight: 700; }
 .markdown-live .md-raw-em { font-style: italic; }
 .markdown-live .md-raw-strike { text-decoration: line-through; }
