@@ -10,9 +10,10 @@ export const platforms=[
   {target:'x86_64-apple-darwin',key:'darwin-x86_64',name:'macos_x86_64',update:'.app.tar.gz',extra:['.dmg']},
 ]
 export function validate(tag=process.env.RELEASE_TAG){
+  if(!/^v(?:0|[1-9]\d*)\.\d\.\d$/.test(tag||''))throw Error('Release tag must use decimal carry: vX.Y.Z with Y and Z from 0 to 9 (v1.3.9 → v1.4.0).')
   const pkg=JSON.parse(fs.readFileSync('package.json','utf8')),config=JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json','utf8'))
   const cargo=/^version\s*=\s*"([^"]+)"/m.exec(fs.readFileSync('src-tauri/Cargo.toml','utf8'))?.[1]
-  if(!/^v\d+\.\d+\.\d+$/.test(tag||'')||tag!==`v${pkg.version}`||pkg.version!==config.version||pkg.version!==cargo)throw Error('Release tag, package.json, Cargo.toml and tauri.conf.json versions must match (vX.Y.Z).')
+  if(tag!==`v${pkg.version}`||pkg.version!==config.version||pkg.version!==cargo)throw Error('Release tag, package.json, Cargo.toml and tauri.conf.json versions must match (vX.Y.Z).')
   if(!config.bundle.createUpdaterArtifacts||!config.plugins?.updater?.pubkey)throw Error('Signed updater artifacts and a public key are required.')
   return pkg.version
 }

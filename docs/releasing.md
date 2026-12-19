@@ -23,10 +23,13 @@
 
 ## 发布下一版
 
-1. 同步更新三个版本字段、Cargo.lock，以及 `docs/releases/vX.Y.Z.md`。
-2. 运行 `pnpm typecheck`、`pnpm build`、Rust 检查。
-3. 提交后推送代码与标签：`git tag vX.Y.Z`，`git push origin main vX.Y.Z`。
-4. 等待四个构建及最终发布任务成功，检查 Release 的 4 个 updater 平台、安装包和 SHA256SUMS。
+版本号采用十进制进位规则 `X.Y.Z`，次版本号 `Y` 和修订号 `Z` 均为 0–9。常规发布递增修订号，达到 9 后进位并将修订号归零，例如 `1.3.8 → 1.3.9 → 1.4.0`。次版本号同样在达到 9 后进位，例如 `1.9.9 → 2.0.0`。发布脚本会拒绝 `1.3.10` 这类不符合规则的版本标签。
+
+1. 确认最近发布的版本，按上述规则计算下一版。
+2. 同步更新三个版本字段、Cargo.lock，以及 `docs/releases/vX.Y.Z.md`。
+3. 运行 `pnpm typecheck`、`pnpm build`、Rust 检查。
+4. 提交后推送代码与标签：`git tag vX.Y.Z`，`git push origin main vX.Y.Z`。
+5. 等待四个构建及最终发布任务成功，检查 Release 的 4 个 updater 平台、安装包和 SHA256SUMS。
 
 `scripts/release.mjs` 拒绝覆盖已经公开的版本；修改安装包应发布新版本。草稿发布失败可重试同一个标签。不要移动已公开的标签。
 
