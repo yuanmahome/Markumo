@@ -92,7 +92,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onBeforeUnmount } from 'vue'
+import { computed, inject, ref, onBeforeUnmount } from 'vue'
+import { sendToDeviceKey } from '../../features/lan/devices'
+const sendToDevice = inject(sendToDeviceKey, null)
 import {tabDragService} from '../../editor/layout/TabDragService'
 import ContextMenu from '../common/ContextMenu.vue'
 import { CommandRegistry, menuCommand as cmd, separator } from '../../features/shell/menuModel'
@@ -308,10 +310,12 @@ function openMenuForNode(event: MouseEvent | KeyboardEvent, target: WorkspaceNod
     { id:'node-move',title:'移动到',enabled:true,run:()=>emit('move-node',target) },
     { id:'node-delete',title:'删除',enabled:true,run:()=>emit('delete-node',target) },
     { id:'node-copy-path',title:'复制文件路径',enabled:true,run:()=>emit('copy-path',target.path) },
+    { id:'node-send',title:'发送到设备…',enabled:!!sendToDevice,run:()=>sendToDevice?.({path:target.path,name:target.name}) },
     { id:'node-reveal',title:'在文件管理器中显示',enabled:!!props.desktop,run:()=>emit('reveal-node',target.path) },
   ])
   const directoryItems = target.isDirectory ? [creation.item,cmd('node-search'),cmd('node-replace'),separator('node-create-section')] : []
-  contextMenu.value?.open(event,[...directoryItems,cmd('node-rename'),cmd('node-move'),cmd('node-delete'),separator('node-path-section'),cmd('node-refresh'),cmd('node-copy-path'),cmd('node-reveal')],registry,'文件与目录操作')
+  const sendItems = props.desktop && !target.isDirectory ? [cmd('node-send')] : []
+  contextMenu.value?.open(event,[...directoryItems,cmd('node-rename'),cmd('node-move'),cmd('node-delete'),separator('node-path-section'),cmd('node-refresh'),...sendItems,cmd('node-copy-path'),cmd('node-reveal')],registry,'文件与目录操作')
 }
 </script>
 

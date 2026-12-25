@@ -65,7 +65,8 @@ import FileIcon from '../common/FileIcon.vue'
 import type { FileController } from '../../features/files/FileController'
 import type { EditorDocument } from '../../types'
 import { displayFilePath, readablePath } from '../../features/shell/pathDisplay'
-import { computed, ref, shallowRef, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { computed, inject, ref, shallowRef, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { sendToDeviceKey } from '../../features/lan/devices'
 import NavigationPopup from '../common/NavigationPopup.vue'
 import { tabLabels, type TabIdentity } from '../../features/tabs/tabLabels'
 import ContextMenu from '../common/ContextMenu.vue'
@@ -105,6 +106,7 @@ const emit = defineEmits<{
 }>()
 
 const contextMenu = ref<InstanceType<typeof ContextMenu> | null>(null)
+const sendToDevice = inject(sendToDeviceKey, null)
 const tabs = ref<HTMLElement | null>(null)
 const openButton=ref<HTMLButtonElement>(),menuAnchor=shallowRef<HTMLElement|null>(null)
 const identity=computed(()=>{
@@ -256,6 +258,7 @@ function openMenu(event: MouseEvent | KeyboardEvent, doc: EditorDocument) {
     { id: 'tab-merge-splits', title: '合并全部分栏', enabled: isSplit, run: () => emit('merge-splits') },
 
     { id: 'tab-copy-path', title: '复制文件完整路径', enabled: !!doc.path, run: () => textClipboard.writeText(readablePath(doc.path)) },
+    { id: 'tab-send', title: '发送到设备…', enabled: !!props.desktop && !!sendToDevice, run: () => sendToDevice?.({ id: doc.id, name: doc.name }) },
     { id: 'tab-copy-relative', title: '复制文件相对路径', enabled: !!doc.path, run: () => {
       textClipboard.writeText(displayFilePath(doc.path,props.rootPath?{rootPath:props.rootPath,name:''}:null))
     }},
@@ -297,6 +300,7 @@ function openMenu(event: MouseEvent | KeyboardEvent, doc: EditorDocument) {
     separator('tab-layout-section'),
     cmd('tab-detach-window'),
     separator('tab-window-section'),
+    ...(props.desktop ? [cmd('tab-send')] : []),
     cmd('tab-copy-path'),
     cmd('tab-copy-relative'),
     cmd('tab-reveal-explorer'),

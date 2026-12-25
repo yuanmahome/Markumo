@@ -35,6 +35,7 @@
       <!-- 活动栏 (单文件模式可自动折叠) -->
       <ActivityBar
         v-if="!focusMode && !miniActive && appMode === 'workspace'"
+        :desktop="desktop"
         :ui-font-size="uiFontSize"
         :active-panel="sidebarPanel"
         :sidebar-visible="sidebarVisible"
@@ -68,7 +69,12 @@
         @toggle-side="toggleSidebar"
         @new-doc="createNewDoc"
         @select-doc="handleSelectDoc"
-      />
+      >
+        <template #devices>
+          <DevicesPanel v-if="desktop" :files="files" :active-doc="activeDoc" :target="sendTarget"
+            @clear="sendTarget = undefined" @open-folder="workspace.openWorkspacePath($event, true)" />
+        </template>
+      </Sidebar>
 
       <!-- 编辑主体区 -->
       <section class="center-area">
@@ -260,6 +266,8 @@ import HistoryDialog from './components/layout/HistoryDialog.vue'
 import { computed, defineAsyncComponent, nextTick, provide, ref } from 'vue'
 const GlobalSearchDialog=defineAsyncComponent(()=>import('./components/search/GlobalSearchDialog.vue'))
 import { workspaceNavigationKey } from './features/workspace/navigation'
+import { sendToDeviceKey, type SendTarget } from './features/lan/devices'
+const DevicesPanel = defineAsyncComponent(() => import('./components/layout/DevicesPanel.vue'))
 import { useAppShell } from './app/useAppShell'
 const {miniActive,miniPinned,miniBusy,toggleMini,toggleMiniPin,dragMini,resizeMini,detachSearch, primaryStatistic,autoCheckUpdates,autoDownloadUpdates,updateStatus,updatePanelOpen,updateConfirmRef,dismissUpdate,skipUpdate,applyUpdate,openUpdateRelease,caretAnimation,outlineWidth,markdownClipboard,markdownTypography,appMode, sidebarVisible, sidebarWidth, sidebarPanel, focusMode, theme, uiFontSize, fontSize, fontFamily, indentSize, useTabs, shortcuts, updateShortcuts, updateKeymap, keymapPreset, wordWrap, showOutline, typewriterMode, defaultMdMode, liveToolbar, externalFileMonitoring, autoReloadExternal, autoSave, autoSaveDelay, treeClickMode, autoFollowActiveFile, smartExpand, compactFolders, syntaxStyle, bracketMode, imageRules,currentDocumentImageRules,updateDocumentImageRules,
   paletteRef, settingsRef, discardRef, toastRef, historyOpen, historyPath, historyDocumentId, historyContent, manager, files, workspace, openedDocuments, activeDoc, activeDocId, exportProgress, cancelExport, importProgress, cancelImport, importResult, exportResult, dismissImportWarnings, dismissExportWarnings, paletteActions, menuGroups,commandRegistry,executeCommand,
@@ -271,6 +279,11 @@ const {miniActive,miniPinned,miniBusy,toggleMini,toggleMiniPin,dragMini,resizeMi
   recoveryRecords, recoveryVisible, recoveryBusy, recoveryError, recoveryDiff, openRecovery, closeRecovery,
   restoreRecovery, discardRecovery, restoreAllRecovery, discardAllRecovery, showRecoveryDiff, clearRecoveryDiff } = useAppShell()
 const navigationSidebar=ref<InstanceType<typeof Sidebar>>()
+const sendTarget = ref<SendTarget>()
+provide(sendToDeviceKey, target => {
+  sendTarget.value = target
+  executeCommand('devices')
+})
 provide(workspaceNavigationKey, {workspace,enabled:()=>appMode.value==='workspace',reveal:async(path)=>{
   const id=manager.activeId,pane=manager.activePane,generation=workspace.openRevision
   const valid=()=>appMode.value==='workspace'&&manager.activeId===id&&manager.activePane===pane&&workspace.openRevision===generation&&manager.activeDocument?.path===path

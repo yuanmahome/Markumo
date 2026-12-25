@@ -190,7 +190,7 @@ export function useAppShell() {
   })
   // Only a rendered workspace content panel occupies the left dock. The rail
   // and the outline itself never feed back into sidebar preferences.
-  const leftSidebarOccupied = computed(() => !focusMode.value && appMode.value === 'workspace' && sidebarVisible.value && (sidebarPanel.value === 'files' || sidebarPanel.value === 'search'))
+  const leftSidebarOccupied = computed(() => !focusMode.value && appMode.value === 'workspace' && sidebarVisible.value && sidebarPanel.value !== 'outline')
   const effectiveOutlinePosition = computed(() => leftSidebarOccupied.value ? 'right' as const : 'left' as const)
   const outlineCapability = computed(() => getOutlineCapability(activeDoc.value))
   const outlineSupported = computed(() => outlineCapability.value !== 'unsupported')
@@ -1547,6 +1547,7 @@ export function useAppShell() {
         if(!alive)return
         tabDragService.configure({begin:id=>invoke<boolean>('begin_tab_drag',{id}),cancel:id=>{if(id)void invoke('cancel_tab_drag',{id}).catch(()=>{})}},result=>void commitWorkspaceDrop(result))
         await startup.listeners.register('pending', async () => (await import('@tauri-apps/api/window')).getCurrentWindow().listen('files-pending', () => void drainPending()))
+        await startup.listeners.register('lan-notice', async () => (await import('@tauri-apps/api/event')).listen<string>('lan-notice', event => toast(event.payload)))
         if (!alive || !launchReady) return
         await startup.listeners.register('activate', async () => (await import('@tauri-apps/api/window')).getCurrentWindow().listen<string[]>('external-activate', event => {
           void activateExternal(event.payload)

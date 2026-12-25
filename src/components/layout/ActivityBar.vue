@@ -29,6 +29,11 @@
       <Icon name="outline" />
     </button>
 
+    <button v-if="desktop" class="ib" :class="{ on: activePanel === 'devices' && sidebarVisible }"
+      :aria-pressed="activePanel === 'devices' && sidebarVisible" title="局域网设备" aria-label="局域网设备"
+      @click="$emit('select-panel', 'devices')">
+      <Icon name="devices" />
+    </button>
     <div class="push"></div>
 
     <button
@@ -47,6 +52,7 @@ import type { SidebarPanel } from '../../types'
 import {shortcutLabel} from '../../features/shell/editorSettings'
 
 defineProps<{
+  desktop?: boolean
   activePanel: SidebarPanel
   sidebarVisible: boolean
   outlineVisible?: boolean

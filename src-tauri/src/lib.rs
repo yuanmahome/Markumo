@@ -5,6 +5,7 @@ mod tool_windows;
 mod detach;
 mod files;
 mod history;
+mod lan;
 mod profile_migration;
 mod recovery;
 mod session;
@@ -212,6 +213,7 @@ pub fn run() {
             let mut service = store.lock().map_err(|_| std::io::Error::other("文件服务状态损坏"))?;
             let app_data = app.path().app_data_dir()?;
             profile_migration::migrate(&app_data)?;
+            lan::configure(app.handle(), &app_data);
             let example_service = examples::ExampleService::configure(&app_data, app.path().resource_dir()?.join("examples"), app.path().document_dir().unwrap_or_else(|_| app_data.clone()))?;
             *app.state::<examples::ExampleStore>().0.lock().map_err(|_| std::io::Error::other("示例状态损坏"))? = Some(example_service);
             service.configure(app_data.join("files.json"));
@@ -281,6 +283,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            lan::lan_status, lan::lan_action,
             tool_windows::search_window_open,tool_windows::search_window_identity,
             tool_windows::search_window_send,tool_windows::search_window_dock,
             tool_windows::search_peer_windows,tool_windows::search_peer_send,tool_windows::search_peer_buffers,

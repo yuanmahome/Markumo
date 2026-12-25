@@ -1,5 +1,5 @@
 export type AppMode = 'single' | 'workspace'
-export type SidebarPanel = 'files' | 'search' | 'outline'
+export type SidebarPanel = 'files' | 'search' | 'outline' | 'devices'
 export type Theme = 'dark' | 'light'
 export type ThemePreference = Theme | 'system'
 export type MarkdownMode = 'live' | 'source' | 'split'

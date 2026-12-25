@@ -188,6 +188,7 @@ export function useShellCommands(host: ShellCommandsHost) {
       { id: 'select-all', title: '全选', detail: shortcutLabel('Mod+A'), category: 'action', disabled: !host.activeDoc.value, action: () => { void clipboardAction('select-all') } },
       { id: 'wrap', title: '自动换行', detail: '', category: 'action', action: () => { host.wordWrap.value = !host.wordWrap.value } },
       { id: 'explorer', title: '资源管理器', detail: '', category: 'action', action: () => { host.exitFocus(); host.appMode.value = 'workspace'; host.sidebarPanel.value = 'files'; host.sidebarVisible.value = true } },
+      { id: 'devices', title: '局域网设备', detail: '', category: 'action', disabled: !host.desktop, action: () => { host.exitFocus(); host.appMode.value = 'workspace'; host.sidebarPanel.value = 'devices'; host.sidebarVisible.value = true } },
       // One palette entry per command: the id and label come from the command
       // catalog, so the palette, the menus and the shortcut settings cannot
       // drift apart or list the same action twice under different ids.

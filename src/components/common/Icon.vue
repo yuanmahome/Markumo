@@ -15,6 +15,11 @@
     <template v-else-if="name === 'download'">
       <path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />
     </template>
+    <template v-else-if="name === 'devices'">
+      <path d="M12 16H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v1M9 16v4M5 20h7" />
+      <rect x="15" y="9.5" width="7" height="11" rx="1.5" />
+      <path d="M18 18h1" />
+    </template>
     <template v-else-if="name === 'files'">
       <rect x="5" y="3" width="15" height="18" rx="2" />
       <path d="M9 7h7M9 11h7M9 15h4" />

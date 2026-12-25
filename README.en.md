@@ -12,6 +12,7 @@ A lightweight desktop editor for text and Markdown. Open a single file or organi
 - **Markdown writing**: live editing, source, and split preview modes, with tables, task lists, images, math formulas, and Mermaid diagrams.
 - **Tabs and split panes**: drag tabs, split horizontally or vertically, edit the same document across panes, and restore your previous session.
 - **Files and workspaces**: a file tree, recent files, quick open, workspace search and replace, and drag-and-drop support for files and folders.
+- **LAN devices** let paired computers exchange files and unsaved drafts, browse shared folders, and sync documents in one or both directions. This feature is off by default. [Setup guide in Chinese](docs/lan.md).
 - **Images and PDFs**: built-in viewers that share tabs and split panes with text documents. The PDF viewer supports continuous scrolling, thumbnails, and outline navigation.
 - **Import and export**: import HTML and Word; export HTML, PDF, Word, and long PNG images. Word conversion is built in and needs no external converter.
 - **Customization**: themes, fonts, syntax colors, smooth caret animation, and focus mode, with Markumo, Fleet, and Typora shortcut presets and custom bindings.

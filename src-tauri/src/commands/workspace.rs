@@ -161,15 +161,17 @@ pub async fn open_workspace_path(
     window: Window,
     path: String,
     store: State<'_, WorkspaceStore>,
+    lan: State<'_, crate::lan::LanStore>,
     add: Option<bool>,
 ) -> Result<WorkspaceInfo, String> {
     let store = store.for_window(window.label())?;
 
     let path_buf = PathBuf::from(path);
+    let synced = lan.is_sync_directory(&path_buf);
     let service = Arc::clone(&store);
     tauri::async_runtime::spawn_blocking(move || {
         let mut svc = service.lock().map_err(|e| e.to_string())?;
-        if !svc
+        if !synced && !svc
             .recent_workspaces()
             .iter()
             .any(|p| std::path::Path::new(p) == path_buf.as_path())

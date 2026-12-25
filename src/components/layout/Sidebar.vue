@@ -80,6 +80,7 @@
         </div>
 
         <div v-else-if="activePanel === 'search'" class="search-panel"><button @click="workspace.focusWorkspaceSearch()">打开在文件中查找…</button></div>
+        <slot v-else-if="activePanel === 'devices'" name="devices" />
 
       </div>
 
@@ -300,6 +301,7 @@ const panelTitle = computed(() => {
     case 'files': return '工作区'
     case 'search': return '全文搜索'
     case 'outline': return '文档大纲'
+    case 'devices': return '设备'
   }
 })
 

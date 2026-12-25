@@ -1,0 +1,267 @@
+use super::*;
+use std::{
+    net::{TcpListener, TcpStream},
+    thread,
+    time::Duration,
+};
+use wire::{Channel, Reply, Request};
+
+fn instance(dir: &Path) -> Arc<Hub> {
+    let hub = Hub::load(dir.join("lan"), None).unwrap();
+    fs::create_dir_all(&hub.data).unwrap();
+    save_json(&hub.data.join("identity"), &hub.identity).unwrap();
+    hub.state.lock().unwrap().config.enabled = true;
+    hub.epoch.store(1, Ordering::Release);
+    hub
+}
+
+// Exercise real TCP with OS-selected loopback ports, without broadcasting
+// anything or binding the production port on the test machine.
+fn accept_once(hub: &Arc<Hub>, client: &Hub) -> thread::JoinHandle<()> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    client
+        .port
+        .store(listener.local_addr().unwrap().port(), Ordering::Relaxed);
+    let server = hub.clone();
+    thread::spawn(move || {
+        let stream = listener.accept().unwrap().0;
+        let _ = server.serve(1, stream, Ipv4Addr::LOCALHOST);
+    })
+}
+
+fn pending(hub: &Hub) -> (String, SyncSender<bool>) {
+    for _ in 0..300 {
+        if let Some(p) = &hub.state.lock().unwrap().pending {
+            return (p.code.clone(), p.decision.clone());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("missing confirmation screen")
+}
+
+fn pair(a: &Arc<Hub>, b: &Arc<Hub>, accept: bool) {
+    let server = accept_once(a, b);
+    let client = b.clone();
+    let call = thread::spawn(move || client.pair(Ipv4Addr::LOCALHOST, None));
+    let (code1, one) = pending(a);
+    let (code2, two) = pending(b);
+    assert_eq!(code1, code2);
+    assert_eq!(code1.len(), 16);
+    one.send(true).unwrap();
+    two.send(accept).unwrap();
+    assert_eq!(call.join().unwrap().is_ok(), accept);
+    server.join().unwrap();
+    assert_eq!(a.peer(&b.identity.id).is_ok(), accept);
+    assert_eq!(b.peer(&a.identity.id).is_ok(), accept);
+}
+
+#[test]
+fn pairing_browse_transfer_and_revoke() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = instance(&tmp.path().join("a"));
+    let b = instance(&tmp.path().join("b"));
+    let server = accept_once(&a, &b);
+    let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, b.port.load(Ordering::Relaxed))).unwrap();
+    let mut stranger = Channel::open(stream, &b.identity, true).unwrap();
+    assert!(stranger.request(Request::Shares, None).is_err());
+    server.join().unwrap();
+    pair(&a, &b, false);
+    pair(&a, &b, true);
+    let folder = tmp.path().join("共享");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("记录.md"), "内容").unwrap();
+    a.add_folder(&b.identity.id, &folder, None, false).unwrap();
+    let server = accept_once(&a, &b);
+    let mut conn = b.connect(&a.identity.id).unwrap();
+    let Reply::Shares(roots) = conn.request(Request::Shares, None).unwrap() else {
+        panic!()
+    };
+    assert_eq!(roots.len(), 1);
+    let id = roots[0].id.clone();
+    let Reply::List(entries) = conn
+        .request(
+            Request::List {
+                root: id.clone(),
+                dir: "".into(),
+            },
+            None,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(entries[0].name, "记录.md");
+    assert_eq!(conn.download(&id, "记录.md").unwrap(), "内容".as_bytes());
+    let data = vec![123; 177_000];
+    for _ in 0..2 {
+        assert!(matches!(
+            conn.request(
+                Request::Send {
+                    name: "草稿.txt".into()
+                },
+                Some(&data)
+            )
+            .unwrap(),
+            Reply::Ok
+        ));
+    }
+    assert_eq!(fs::read(a.inbox().join("草稿 (1).txt")).unwrap(), data);
+    assert!(conn
+        .request(
+            Request::Put {
+                root: id.clone(),
+                path: "覆盖.md".into(),
+                expected: None
+            },
+            Some(b"no")
+        )
+        .is_err());
+    assert!(!folder.join("覆盖.md").exists());
+    server.join().unwrap();
+    assert!(a.share("someone-else", &id).is_err());
+    let server = accept_once(&a, &b);
+    let mut conn = b.connect(&a.identity.id).unwrap();
+    assert!(conn.request(Request::Shares, None).is_ok());
+    a.update(|cfg| {
+        cfg.peers.clear();
+        Ok(())
+    })
+    .unwrap();
+    assert!(conn.download(&id, "记录.md").is_err());
+    server.join().unwrap();
+}
+
+#[test]
+fn sync_one_way_reconnect_two_way_conflict_and_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = instance(&tmp.path().join("a"));
+    let b = instance(&tmp.path().join("b"));
+    pair(&a, &b, true);
+    let shared = tmp.path().join("source");
+    let local = tmp.path().join("dest");
+    fs::create_dir_all(shared.join("work")).unwrap();
+    fs::create_dir(&local).unwrap();
+    let src = shared.join("work/note.md");
+    let dst = local.join("work/note.md");
+    fs::write(&src, b"one").unwrap();
+    fs::write(shared.join(".secret.txt"), b"private").unwrap();
+    a.add_folder(&b.identity.id, &shared, None, true).unwrap();
+    let remote = a.state.lock().unwrap().config.shares[0].remote();
+    b.add_folder(&a.identity.id, &local, Some(remote), false)
+        .unwrap();
+    let run = |b: &Arc<Hub>| {
+        let job = b.state.lock().unwrap().config.jobs[0].clone();
+        let server = accept_once(&a, b);
+        b.run_job(1, &job).unwrap();
+        server.join().unwrap();
+    };
+    run(&b);
+    assert_eq!(fs::read(&dst).unwrap(), b"one");
+    assert!(!local.join(".secret.txt").exists());
+    fs::write(local.join("private.md"), b"local").unwrap();
+    run(&b);
+    assert!(!shared.join("private.md").exists());
+    fs::write(&src, b"edited offline").unwrap();
+    let b = instance(&tmp.path().join("b"));
+    run(&b);
+    assert_eq!(fs::read(&dst).unwrap(), b"edited offline");
+    b.update(|cfg| {
+        cfg.jobs[0].both = true;
+        Ok(())
+    })
+    .unwrap();
+    fs::write(&dst, b"written on B").unwrap();
+    run(&b);
+    assert_eq!(fs::read(&src).unwrap(), b"written on B");
+    fs::write(&src, b"remote version").unwrap();
+    fs::write(&dst, b"local version").unwrap();
+    run(&b);
+    let copy = format!(
+        "work/note (冲突-{}).md",
+        &storage::digest(b"local version")[..10]
+    );
+    assert_eq!(fs::read(local.join(&copy)).unwrap(), b"local version");
+    assert_eq!(fs::read(&dst).unwrap(), b"remote version");
+    run(&b);
+    assert_eq!(fs::read(shared.join(&copy)).unwrap(), b"local version");
+    fs::remove_file(&src).unwrap();
+    run(&b);
+    assert_eq!(fs::read(&dst).unwrap(), b"remote version");
+    assert_eq!(fs::read(&src).unwrap(), b"remote version");
+}
+
+#[test]
+fn scoped_paths_and_conditional_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("notes");
+    fs::create_dir(&base).unwrap();
+    for rel in [
+        "",
+        "../x.md",
+        "a/../x.md",
+        "x.md:ads",
+        r"\\server\share.txt",
+        "C:/x.txt",
+        "a//b.txt",
+        "/foo.txt",
+        ".git/config.json",
+        "CON.txt",
+        "a.exe",
+        "foo.txt.",
+    ] {
+        assert!(storage::put(&base, rel, None, b"unsafe").is_err(), "{rel}");
+    }
+    assert!(storage::receive(&base, "../test", b"").is_err());
+    storage::put(&base, "a/note.md", None, b"new").unwrap();
+    assert!(storage::put(&base, "a/note.md", None, b"overwrite").is_err());
+    assert!(storage::put(&base, "a/note.md", Some(&storage::digest(b"stale")), b"old").is_err());
+    assert_eq!(storage::read(&base, "a/note.md").unwrap(), b"new");
+    fs::hard_link(base.join("a/note.md"), base.join("alias.txt")).unwrap();
+    assert!(storage::read(&base, "alias.txt").is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(tmp.path(), base.join("escape")).unwrap();
+        assert!(storage::put(&base, "escape/oops.md", None, b"no").is_err());
+    }
+}
+
+#[test]
+fn discovery_is_only_a_hint_and_shutdown_closes_connections() {
+    use std::net::UdpSocket;
+    let tmp = tempfile::tempdir().unwrap();
+    let server = instance(&tmp.path().join("server"));
+    let client = instance(&tmp.path().join("client"));
+    let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let receiver = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    receiver
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let beacon = serde_json::json!({"markumo":1, "name":"记录电脑", "id":server.identity.id});
+    sender
+        .send_to(
+            beacon.to_string().as_bytes(),
+            receiver.local_addr().unwrap(),
+        )
+        .unwrap();
+    client.discover(&receiver);
+    assert!(client
+        .state
+        .lock()
+        .unwrap()
+        .seen
+        .contains_key(&server.identity.id));
+    assert!(client.peer(&server.identity.id).is_err());
+    pair(&server, &client, true);
+    let other = instance(&tmp.path().join("other"));
+    let worker = accept_once(&other, &client);
+    assert!(client.connect(&server.identity.id).is_err());
+    worker.join().unwrap();
+    let worker = accept_once(&server, &client);
+    let mut conn = client.connect(&server.identity.id).unwrap();
+    assert!(conn.request(Request::Shares, None).is_ok());
+    server.stop().unwrap();
+    assert!(conn.request(Request::Shares, None).is_err());
+    worker.join().unwrap();
+    let restored = Hub::load(server.data.clone(), None).unwrap();
+    assert!(!restored.state.lock().unwrap().config.enabled);
+}
