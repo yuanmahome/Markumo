@@ -25,6 +25,9 @@ fn accept_once(hub: &Arc<Hub>, client: &Hub) -> thread::JoinHandle<()> {
     let server = hub.clone();
     thread::spawn(move || {
         let stream = listener.accept().unwrap().0;
+        // Windows inherits this mode from the nonblocking TCP listener.
+        // Exercise that path even on platforms where accept defaults to blocking.
+        stream.set_nonblocking(true).unwrap();
         let _ = server.serve(1, stream, Ipv4Addr::LOCALHOST);
     })
 }
@@ -53,6 +56,23 @@ fn pair(a: &Arc<Hub>, b: &Arc<Hub>, accept: bool) {
     server.join().unwrap();
     assert_eq!(a.peer(&b.identity.id).is_ok(), accept);
     assert_eq!(b.peer(&a.identity.id).is_ok(), accept);
+}
+
+#[test]
+fn premature_disconnect_during_handshake_reports_connection_error() {
+    use std::io::Write;
+    let identity = Identity::generate().unwrap();
+    for partial in [&[0][..], &[0, 4, 1][..]] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        server.write_all(partial).unwrap();
+        server.shutdown(std::net::Shutdown::Write).unwrap();
+        let Err(error) = Channel::open(client, &identity, true) else {
+            panic!("accepted a truncated handshake")
+        };
+        assert!(error.to_string().contains("连接已中断"), "{error}");
+    }
 }
 
 #[test]

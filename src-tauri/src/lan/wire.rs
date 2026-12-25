@@ -7,7 +7,7 @@ use super::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use snow::{Builder, TransportState};
 use std::{
-    io::{Read, Write},
+    io::{self, ErrorKind, Read, Write},
     net::TcpStream,
     sync::Arc,
     time::Duration,
@@ -80,21 +80,39 @@ pub(super) struct Channel {
     pub code: String,
 }
 
+fn connection_error(error: io::Error) -> io::Error {
+    let message = match error.kind() {
+        ErrorKind::UnexpectedEof
+        | ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::NotConnected
+        | ErrorKind::BrokenPipe => "设备连接已中断，请确认双方已开启局域网互联后重试",
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => "设备连接超时，请检查网络后重试",
+        _ => return error,
+    };
+    io::Error::new(error.kind(), message)
+}
+
 fn send_frame(mut stream: &TcpStream, frame: &[u8]) -> Result<()> {
-    stream.write_all(&u16::try_from(frame.len())?.to_be_bytes())?;
-    stream.write_all(frame)?;
+    stream
+        .write_all(&u16::try_from(frame.len())?.to_be_bytes())
+        .map_err(connection_error)?;
+    stream.write_all(frame).map_err(connection_error)?;
     Ok(())
 }
 fn read_frame(mut stream: &TcpStream) -> Result<Vec<u8>> {
     let mut size = [0; 2];
-    stream.read_exact(&mut size)?;
+    stream.read_exact(&mut size).map_err(connection_error)?;
     let mut frame = vec![0; u16::from_be_bytes(size) as usize];
-    stream.read_exact(&mut frame)?;
+    stream.read_exact(&mut frame).map_err(connection_error)?;
     Ok(frame)
 }
 
 impl Channel {
     pub fn open(stream: TcpStream, identity: &Identity, client: bool) -> Result<Self> {
+        // Accepted sockets can inherit the listener's nonblocking mode on Windows.
+        // Each channel has its own worker and must wait for complete frames.
+        stream.set_nonblocking(false)?;
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(Duration::from_secs(8)))?;
         stream.set_write_timeout(Some(Duration::from_secs(15)))?;
