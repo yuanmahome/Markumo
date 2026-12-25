@@ -46,16 +46,22 @@
         </section>
         <template v-else>
           <section class="local">
-            <button v-if="rename === undefined" class="row wide" :title="config.name + ' · 修改设备名'" @click="rename = config.name">
-              <Icon name="system" /><span class="clip">{{ config.name }}</span>
-            </button>
+            <div v-if="rename === undefined" class="row">
+              <button class="row subject" :title="config.name + ' · 修改设备名'" @click="rename = config.name">
+                <Icon name="system" /><span class="clip">{{ config.name }}</span>
+              </button>
+              <button v-if="addresses.length > 1" class="row link address-toggle" :aria-expanded="showAddresses"
+                :title="showAddresses ? '收起其他本机 IP' : '显示更多本机 IP'" @click="showAddresses = !showAddresses">
+                {{ showAddresses ? '收起' : '更多' }}<Icon :name="showAddresses ? 'chevron-down' : 'chevron-right'" />
+              </button>
+            </div>
             <form v-else class="row" @submit.prevent="changeName">
               <input v-model="rename" maxlength="48" aria-label="本机设备名" @keydown.esc="rename = undefined" />
               <button class="tool" title="保存设备名"><Icon name="check" /></button>
               <button type="button" class="tool" title="取消" @click="rename = undefined"><Icon name="close" /></button>
             </form>
             <p v-if="!addresses.length">正在查找内网地址…</p>
-            <button v-for="address in addresses" :key="address" class="row wide local-address"
+            <button v-for="address in visibleAddresses" :key="address" class="row wide local-address"
               :title="'复制 ' + address" :aria-label="'复制本机 IP ' + address" @click="copyAddress(address)">
               <small class="address subject">{{ address }}</small>
               <Icon :name="copied === address ? 'check' : 'copy'" />
@@ -71,7 +77,7 @@
               </button>
             </div>
             <form v-if="manual" class="row" @submit.prevent="pair(ip)" @keydown.esc="manual = false">
-              <input ref="ipInput" v-model="ip" placeholder="192.168.1.8" aria-label="对方内网 IP" autocomplete="off" />
+              <input ref="ipInput" v-model="ip" placeholder="对方 IPv4 地址" title="局域网或 Tailscale IPv4 地址" aria-label="对方内网 IP" autocomplete="off" />
               <button class="primary" :disabled="!ip.trim() || !!pending || pairing">配对</button>
             </form>
             <div v-for="peer in config.peers" :key="peer.id" class="row">
@@ -223,6 +229,9 @@ const emit = defineEmits<{ (event: 'clear'): void; (event: 'open-folder', path: 
 const status = shallowRef<LanStatus>()
 const config = computed(() => status.value?.config)
 const addresses = computed(() => [...new Set(status.value?.addresses)])
+const showAddresses = ref(false)
+const visibleAddresses = computed(() => showAddresses.value ? addresses.value : addresses.value.slice(0, 1))
+watch(() => addresses.value.length, count => { if (count < 2) showAddresses.value = false })
 const pending = computed(() => status.value?.pending)
 const seen = computed(() => new Map(status.value?.seen.map(p => [p.id, p])))
 const nearby = computed(() => status.value?.seen.filter(p => !config.value?.peers.some(peer => peer.id === p.id)) || [])
@@ -465,6 +474,7 @@ function shareFolder() {
 section { border-top: 1px solid var(--line); }
 .header { padding-top: 3px; min-height: calc(var(--ui-row-height) + 11px); }
 .local { border-top: 0; padding-top: 0; }
+.address-toggle { gap: 2px; padding-left: 4px; }
 .local .icon, .peer .icon, .nearby .icon { color: var(--sub); }
 .local-address { min-height: 22px; padding-right: 4px; }
 .local-address:hover .address, .local-address:hover .icon { color: var(--accent); }

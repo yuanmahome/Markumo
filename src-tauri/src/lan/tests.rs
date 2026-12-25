@@ -18,17 +18,23 @@ fn instance(dir: &Path) -> Arc<Hub> {
 // Exercise real TCP with OS-selected loopback ports, without broadcasting
 // anything or binding the production port on the test machine.
 fn accept_once(hub: &Arc<Hub>, client: &Hub) -> thread::JoinHandle<()> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    accept_at(hub, client, Ipv4Addr::LOCALHOST)
+}
+
+fn accept_at(hub: &Arc<Hub>, client: &Hub, ip: Ipv4Addr) -> thread::JoinHandle<()> {
+    let listener = TcpListener::bind((ip, 0)).unwrap();
     client
         .port
         .store(listener.local_addr().unwrap().port(), Ordering::Relaxed);
     let server = hub.clone();
     thread::spawn(move || {
-        let stream = listener.accept().unwrap().0;
+        let (stream, source) = listener.accept().unwrap();
+        assert_eq!(source.ip(), ip);
+        assert!(network::accepts(&stream, ip));
         // Windows inherits this mode from the nonblocking TCP listener.
         // Exercise that path even on platforms where accept defaults to blocking.
         stream.set_nonblocking(true).unwrap();
-        let _ = server.serve(1, stream, Ipv4Addr::LOCALHOST);
+        let _ = server.serve(1, stream, ip);
     })
 }
 
@@ -43,9 +49,13 @@ fn pending(hub: &Hub) -> (String, SyncSender<bool>) {
 }
 
 fn pair(a: &Arc<Hub>, b: &Arc<Hub>, accept: bool) {
-    let server = accept_once(a, b);
+    pair_at(a, b, accept, Ipv4Addr::LOCALHOST)
+}
+
+fn pair_at(a: &Arc<Hub>, b: &Arc<Hub>, accept: bool, ip: Ipv4Addr) {
+    let server = accept_at(a, b, ip);
     let client = b.clone();
-    let call = thread::spawn(move || client.pair(Ipv4Addr::LOCALHOST, None));
+    let call = thread::spawn(move || client.pair(ip, None));
     let (code1, one) = pending(a);
     let (code2, two) = pending(b);
     assert_eq!(code1, code2);
@@ -56,6 +66,65 @@ fn pair(a: &Arc<Hub>, b: &Arc<Hub>, accept: bool) {
     server.join().unwrap();
     assert_eq!(a.peer(&b.identity.id).is_ok(), accept);
     assert_eq!(b.peer(&a.identity.id).is_ok(), accept);
+}
+
+#[test]
+#[ignore = "requires a local Tailscale interface and MARKUMO_TEST_TAILSCALE_IPV4"]
+fn pair_and_send_on_local_tailscale_address() {
+    let ip: Ipv4Addr = std::env::var("MARKUMO_TEST_TAILSCALE_IPV4")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(matches!(ip.octets(), [100, 64..=127, _, _]));
+    assert!(if_addrs::get_if_addrs()
+        .unwrap()
+        .iter()
+        .any(|iface| iface.ip() == ip));
+    let tmp = tempfile::tempdir().unwrap();
+    let a = instance(&tmp.path().join("server"));
+    let b = instance(&tmp.path().join("client"));
+    b.advertise(None);
+    assert!(b.state.lock().unwrap().addresses.contains(&ip));
+    pair_at(&a, &b, true, ip);
+    let b = instance(&tmp.path().join("client"));
+    assert_eq!(b.peer(&a.identity.id).unwrap().ip, ip);
+    let server = accept_at(&a, &b, ip);
+    let mut channel = b.connect(&a.identity.id).unwrap();
+    let reply = channel
+        .request(
+            Request::Send {
+                name: "record.txt".into(),
+            },
+            Some(b"sample"),
+        )
+        .unwrap();
+    assert!(matches!(reply, Reply::Ok));
+    drop(channel);
+    server.join().unwrap();
+    assert_eq!(fs::read(a.inbox().join("record.txt")).unwrap(), b"sample");
+}
+
+#[test]
+fn lan_beacon_cannot_replace_manual_overlay_address() {
+    use std::net::UdpSocket;
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = instance(tmp.path());
+    let id = "a".repeat(64);
+    hub.state.lock().unwrap().config.peers.push(Peer {
+        id: id.clone(),
+        name: "记录电脑".into(),
+        ip: "100.67.0.78".parse().unwrap(),
+    });
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let packet = serde_json::json!({"markumo":1, "name":"记录电脑", "id":id});
+    socket
+        .send_to(packet.to_string().as_bytes(), socket.local_addr().unwrap())
+        .unwrap();
+    hub.discover(&socket);
+    assert!(!hub.state.lock().unwrap().seen.contains_key(&id));
 }
 
 #[test]

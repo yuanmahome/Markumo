@@ -30,9 +30,10 @@ try {
     const state = {
       config:{enabled:false,name:'办公室电脑',peers:[],shares:[],jobs:[],inbox:[]},
       seen:[{id:'B',ip:'192.168.110.218',name:'记录电脑'},{id:'A',ip:'192.168.110.219',name:'记录电脑'}],
-      reports:{}, addresses:['192.168.110.166','172.23.208.1'],
+      reports:{}, addresses:['192.168.110.166','172.23.208.1','100.67.0.78'],
     }
     window.updatePeers = peers=>{state.seen=peers}
+    window.updateAddresses = addresses=>{state.addresses=addresses}
     const calls = window.calls = []
     Object.defineProperty(navigator, 'clipboard', {value:{writeText:async text=>{window.copied=text}}})
     window.addEventListener('editor-notice', event=>{window.notice=event.detail})
@@ -42,8 +43,12 @@ try {
         const a = args.action
         calls.push(a)
         if (a.op === 'enable') state.config.enabled = a.enabled
-        if (a.op === 'pair') state.pending = {...state.seen.find(p=>p.id===a.id),code:'1234ABCD5678EF90',waiting:false}
+        if (a.op === 'pair') {
+          const device = a.id ? state.seen.find(p=>p.id===a.id) : {id:'T',ip:a.ip,name:'移动电脑'}
+          state.pending = {...device,code:'1234ABCD5678EF90',waiting:false}
+        }
         if (a.op === 'confirm') {
+          if (!a.accept) { state.pending=null; return true }
           state.seen = state.seen.filter(p=>p.id===state.pending.id)
           state.config.peers = [...state.seen]
           state.pending = null
@@ -83,12 +88,23 @@ try {
     )),true, name+' 内的 IP 应完整显示在一行')
   }
   await page.getByRole('switch').click()
-  await page.getByText('192.168.110.166',{exact:true}).waitFor()
+  const local = page.locator('.local')
+  const list = local.locator('.local-address')
+  const more = local.getByRole('button',{name:'更多',exact:true})
+  await local.getByText('192.168.110.166',{exact:true}).waitFor()
+  assert.deepEqual(await list.allTextContents(),['192.168.110.166'])
+  await page.setViewportSize({width:190,height:740})
+  await more.click()
+  assert.deepEqual(await list.allTextContents(),['192.168.110.166','172.23.208.1','100.67.0.78'])
+  await capture('expanded-narrow')
+  await page.getByTitle('复制 100.67.0.78').click()
+  assert.equal(await page.evaluate(()=>window.copied),'100.67.0.78')
   await page.getByText('172.23.208.1',{exact:true}).waitFor()
   await page.locator('.nearby').getByText('192.168.110.219').waitFor()
   await page.getByTitle('复制 172.23.208.1').click()
   assert.equal(await page.evaluate(()=>window.copied),'172.23.208.1')
-  await page.setViewportSize({width:190,height:740})
+  await local.getByRole('button',{name:'收起',exact:true}).click()
+  assert.deepEqual(await list.allTextContents(),['192.168.110.166'])
   await capture('nearby')
   await page.getByRole('button',{name:'配对 记录电脑 192.168.110.219'}).click()
   await page.getByText('1234 ABCD 5678 EF90').waitFor()
@@ -105,10 +121,19 @@ try {
   assert.equal(await page.getByText('附近设备').count(),0)
   await page.getByTitle('输入 IP 配对').click()
   assert.equal(await page.getByLabel('对方内网 IP').evaluate(el=>el === document.activeElement),true)
-  await page.keyboard.press('Escape')
+  await page.getByLabel('对方内网 IP').fill(' 100.67.0.78 ')
+  await page.keyboard.press('Enter')
+  await page.locator('.pair').getByText('100.67.0.78').waitFor()
+  assert.equal(await page.evaluate(()=>window.calls.filter(a=>a.op==='pair').at(-1).ip),'100.67.0.78')
+  await click('拒绝')
+  await page.locator('.pair').waitFor({state:'hidden'})
   await page.evaluate(()=>document.body.classList.add('light'))
   await page.mouse.move(0,0)
   await capture('inbox')
+  await more.click()
+  await page.mouse.move(0,0)
+  await capture('expanded')
+  await local.getByRole('button',{name:'收起',exact:true}).click()
   const picture = page.getByRole('button',{name:'截图.png',exact:true})
   assert.match(await picture.getAttribute('title'),/来自 记录电脑/)
   assert.equal(await page.locator('.receipt small').count(),0)
@@ -168,6 +193,14 @@ try {
   await peer.getByText('已保存').waitFor()
   await peer.getByText('192.168.110.219').waitFor()
   await capture('saved')
+  await more.click()
+  await page.evaluate(()=>window.updateAddresses(['100.67.0.78']))
+  await local.getByText('100.67.0.78',{exact:true}).waitFor()
+  await local.locator('.address-toggle').waitFor({state:'hidden'})
+  assert.deepEqual(await list.allTextContents(),['100.67.0.78'])
+  await page.evaluate(()=>window.updateAddresses(['192.168.5.6','100.67.0.78']))
+  await more.waitFor()
+  assert.deepEqual(await list.allTextContents(),['192.168.5.6'])
   await click('接收目录')
   assert.equal(await page.evaluate(()=>window.folder),'D:/接收目录')
   const calls = await page.evaluate(()=>window.calls)

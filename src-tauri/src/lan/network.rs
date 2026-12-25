@@ -19,8 +19,67 @@ struct Beacon {
     name: String,
 }
 
-fn local(ip: Ipv4Addr) -> bool {
+fn lan(ip: Ipv4Addr) -> bool {
     ip.is_private() || ip.is_link_local() || (cfg!(test) && ip.is_loopback())
+}
+
+// Tailscale uses RFC 6598 shared address space. It is also used by other
+// networks, so only allow direct connections here, never UDP discovery.
+fn shared(ip: Ipv4Addr) -> bool {
+    matches!(ip.octets(), [100, 64..=127, _, _])
+}
+
+fn direct(ip: Ipv4Addr) -> bool {
+    lan(ip) || shared(ip)
+}
+
+pub(super) fn accepts(stream: &TcpStream, peer: Ipv4Addr) -> bool {
+    // Don't admit CGNAT traffic arriving on an unrelated LAN/public address.
+    lan(peer)
+        || (shared(peer)
+            && matches!(stream.local_addr(), Ok(SocketAddr::V4(local)) if shared(*local.ip())))
+}
+
+fn primary_lan_ip() -> Option<Ipv4Addr> {
+    // Ask the OS which source address its default route would use. UDP connect
+    // to a documentation address only selects a route; no datagram is sent.
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match socket.local_addr().ok()? {
+        SocketAddr::V4(addr) if addr.ip().is_private() => Some(*addr.ip()),
+        _ => None,
+    }
+}
+
+fn address_order(ip: Ipv4Addr, primary: Option<Ipv4Addr>) -> (u8, Ipv4Addr) {
+    let rank = if ip.is_private() {
+        u8::from(Some(ip) != primary)
+    } else if shared(ip) {
+        2
+    } else {
+        3 // Link-local
+    };
+    (rank, ip)
+}
+
+fn interfaces() -> Vec<if_addrs::Ifv4Addr> {
+    let mut ips: Vec<_> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|iface| !iface.is_loopback() && iface.oper_status != if_addrs::IfOperStatus::Down)
+        .filter_map(|iface| match iface.addr {
+            if_addrs::IfAddr::V4(v) if direct(v.ip) => Some(v),
+            _ => None,
+        })
+        .collect();
+    let primary = if ips.iter().filter(|v| v.ip.is_private()).count() > 1 {
+        primary_lan_ip()
+    } else {
+        None
+    };
+    ips.sort_by_key(|v| address_order(v.ip, primary));
+    ips.dedup_by_key(|v| v.ip);
+    ips
 }
 
 impl Hub {
@@ -78,15 +137,8 @@ impl Hub {
         persisted
     }
 
-    fn advertise(&self, socket: Option<&UdpSocket>) {
-        let interfaces = if_addrs::get_if_addrs().unwrap_or_default();
-        let ips: Vec<_> = interfaces
-            .into_iter()
-            .filter_map(|iface| match iface.addr {
-                if_addrs::IfAddr::V4(v) if local(v.ip) => Some(v),
-                _ => None,
-            })
-            .collect();
+    pub(super) fn advertise(&self, socket: Option<&UdpSocket>) {
+        let ips = interfaces();
         let mut state = self.state.lock().unwrap();
         if !state.config.enabled {
             return;
@@ -103,7 +155,7 @@ impl Hub {
         };
         drop(state);
         if let Ok(packet) = serde_json::to_vec(&beacon) {
-            for ip in ips {
+            for ip in ips.into_iter().filter(|v| lan(v.ip)) {
                 if let Some(address) = ip.broadcast {
                     let _ = socket.send_to(&packet, (address, PORT));
                 }
@@ -117,7 +169,7 @@ impl Hub {
             let Ok((n, SocketAddr::V4(addr))) = socket.recv_from(&mut packet) else {
                 break;
             };
-            if !local(*addr.ip()) {
+            if !lan(*addr.ip()) {
                 continue;
             }
             let Ok(Beacon {
@@ -136,6 +188,15 @@ impl Hub {
                 continue;
             }
             let mut state = self.state.lock().unwrap();
+            // A LAN announcement must not redirect a peer paired by overlay IP.
+            if state
+                .config
+                .peers
+                .iter()
+                .any(|p| p.id == id && shared(p.ip))
+            {
+                continue;
+            }
             if state.config.enabled && (state.seen.len() < 128 || state.seen.contains_key(&id)) {
                 // This is only an address hint. A beacon never confers access.
                 state.seen.insert(
@@ -166,7 +227,8 @@ impl Hub {
             for _ in 0..12 {
                 match listener.accept() {
                     Ok((stream, SocketAddr::V4(addr)))
-                        if local(*addr.ip()) && self.clients.load(Ordering::Relaxed) < 8 =>
+                        if accepts(&stream, *addr.ip())
+                            && self.clients.load(Ordering::Relaxed) < 8 =>
                     {
                         self.clients.fetch_add(1, Ordering::Relaxed);
                         let server = self.clone();
@@ -202,16 +264,22 @@ impl Hub {
         if !self.active(epoch) {
             return Err("互联已关闭".into());
         }
-        if !local(ip) {
-            return Err("请输入内网 IPv4 地址".into());
+        if !direct(ip) {
+            return Err("请输入局域网或 Tailscale 的 IPv4 地址".into());
         }
         #[cfg(not(test))]
         let port = PORT;
         #[cfg(test)]
         let port = self.port.load(Ordering::Relaxed);
-        let stream =
-            TcpStream::connect_timeout(&SocketAddrV4::new(ip, port).into(), Duration::from_secs(3))
-                .map_err(|_| "设备离线或连接失败，稍后可重试")?;
+        let timeout = Duration::from_secs(if shared(ip) { 8 } else { 3 });
+        let stream = TcpStream::connect_timeout(&SocketAddrV4::new(ip, port).into(), timeout)
+            .map_err(|_| {
+                if shared(ip) {
+                    "无法连接，请确认两端的 Tailscale 可互通，且均已开启局域网互联"
+                } else {
+                    "设备离线或连接失败，稍后可重试"
+                }
+            })?;
         let channel = Channel::open(stream, &self.identity, true)?;
         self.track(&channel, epoch)?;
         Ok(channel)
@@ -428,5 +496,52 @@ impl Hub {
             }
         };
         channel.send(&reply)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_lan_precedes_virtual_and_tailscale_addresses() {
+        let ethernet = Ipv4Addr::new(192, 168, 5, 6);
+        let vm = Ipv4Addr::new(172, 17, 240, 1);
+        let overlay = Ipv4Addr::new(100, 67, 0, 78);
+        let link = Ipv4Addr::new(169, 254, 8, 9);
+        let mut ips = [overlay, vm, link, ethernet];
+        ips.sort_by_key(|ip| address_order(*ip, Some(ethernet)));
+        assert_eq!(ips, [ethernet, vm, overlay, link]);
+        for primary in [None, Some(overlay)] {
+            assert!(address_order(ethernet, primary) < address_order(overlay, primary));
+            assert!(address_order(overlay, primary) < address_order(link, primary));
+        }
+    }
+
+    #[test]
+    fn shared_addresses_are_for_direct_connections_only() {
+        for address in ["100.64.0.0", "100.67.0.78", "100.127.255.255"] {
+            let ip = address.parse().unwrap();
+            assert!(direct(ip));
+            assert!(!lan(ip));
+        }
+        for address in [
+            "100.63.255.255",
+            "100.128.0.0",
+            "1.1.1.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "255.255.255.255",
+        ] {
+            assert!(!direct(address.parse().unwrap()), "{address}");
+        }
+        for address in ["10.0.0.5", "172.17.240.1", "192.168.5.6", "169.254.8.9"] {
+            let ip = address.parse().unwrap();
+            assert!(direct(ip) && lan(ip));
+        }
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        assert!(!accepts(&stream, "100.67.0.78".parse().unwrap()));
     }
 }
