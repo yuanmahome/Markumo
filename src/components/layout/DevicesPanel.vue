@@ -2,16 +2,23 @@
   <div class="devices">
     <p v-if="!status && !error">正在读取设备…</p>
     <div v-if="config && status" class="row header">
-      <button v-if="selected" class="row subject" @click="up" :title="folder ? '上一级' : '返回设备'">
-        <Icon class="back" name="chevron-right" /><b class="clip">{{ selected.name }}</b>
+      <button v-if="selected" class="subject endpoint" @click="up" :title="folder ? '上一级' : '返回设备'">
+        <span class="row">
+          <span v-if="slow && busy && !busy.file" class="spinner" :title="busy.label" aria-hidden="true" />
+          <Icon v-else class="back" name="chevron-right" />
+          <b class="clip">{{ selected.name }}</b>
+          <small v-if="!online(selected)" class="saved">已保存</small>
+        </span>
+        <small class="address">{{ online(selected) || selected.ip }}</small>
       </button>
       <b v-else class="subject">局域网互联</b>
+      <span v-if="!selected && slow && busy && !busy.file" class="spinner" :title="busy.label" aria-hidden="true" />
       <button class="switch" role="switch" aria-label="局域网互联" :aria-checked="config.enabled"
         @click="toggleEnabled(!config.enabled)"><span /></button>
     </div>
 
     <section v-if="pending" class="pair" aria-label="配对确认">
-      <b>{{ pending.name }}</b> <small>{{ pending.ip }}</small>
+      <b>{{ pending.name }}</b> <small class="address">{{ pending.ip }}</small>
       <code>{{ pending.code.match(/.{4}/g)?.join(' ') }}</code>
       <p v-if="pending.waiting">等待对方确认…</p>
       <template v-else>
@@ -28,7 +35,7 @@
       <span class="clip subject" :title="target.name">{{ target.name }}</span>
       <button class="tool" title="取消发送" @click="emit('clear')"><Icon name="close" /></button>
     </div>
-    <p v-if="busy" role="status">{{ busy }}</p>
+    <span class="sr-only" role="status">{{ slow ? busy?.label : '' }}</span>
     <p v-if="error || (status?.error && !pending)" class="warning" role="alert">{{ error || status?.error }}</p>
 
     <template v-if="status && config">
@@ -38,47 +45,61 @@
           <p>在两台电脑上开启互联，即可配对、发送和同步文件。</p>
         </section>
         <template v-else>
-          <section>
-            <button v-if="rename === undefined" class="clip" :title="config.name + ' · 修改设备名'" @click="rename = config.name">{{ config.name }}</button>
+          <section class="local">
+            <button v-if="rename === undefined" class="row wide" :title="config.name + ' · 修改设备名'" @click="rename = config.name">
+              <Icon name="system" /><span class="clip">{{ config.name }}</span>
+            </button>
             <form v-else class="row" @submit.prevent="changeName">
               <input v-model="rename" maxlength="48" aria-label="本机设备名" @keydown.esc="rename = undefined" />
               <button class="tool" title="保存设备名"><Icon name="check" /></button>
               <button type="button" class="tool" title="取消" @click="rename = undefined"><Icon name="close" /></button>
             </form>
-            <small class="address">{{ status.addresses.join(' · ') || '正在查找内网地址…' }}</small>
-          </section>
-          <section v-if="config.peers.length">
-            <h4>{{ target ? '发送到' : '已配对' }}</h4>
-            <div v-for="peer in config.peers" :key="peer.id" class="row item">
-              <button class="subject row" :title="'浏览 ' + peer.name + ' 的共享目录'" @click="enter(peer)">
-                <i :class="{ online: online(peer) }" />
-                <span class="subject">
-                  <span class="clip">{{ peer.name }}</span>
-                  <small>{{ online(peer) || '未发现 · ' + peer.ip }}</small>
-                </span>
-              </button>
-              <button v-if="target" class="primary" :disabled="!!busy" @click="send(peer)">发送</button>
-              <button v-else class="link" @click="enter(peer)">浏览</button>
-            </div>
+            <p v-if="!addresses.length">正在查找内网地址…</p>
+            <button v-for="address in addresses" :key="address" class="row wide local-address"
+              :title="'复制 ' + address" :aria-label="'复制本机 IP ' + address" @click="copyAddress(address)">
+              <small class="address subject">{{ address }}</small>
+              <Icon :name="copied === address ? 'check' : 'copy'" />
+            </button>
           </section>
           <section>
             <div class="row">
-              <h4 class="subject">附近设备</h4>
-              <button class="link" :aria-expanded="manual" @click="manual = !manual">{{ manual ? '收起' : '输入 IP' }}</button>
+              <h4 class="subject">{{ config.peers.length ? (target ? '发送到' : '已配对') : '附近设备' }}</h4>
+              <button :class="config.peers.length ? 'tool' : 'link'" :aria-expanded="manual"
+                :title="manual ? '收起' : '输入 IP 配对'" @click="toggleManual">
+                <Icon v-if="config.peers.length" :name="manual ? 'close' : 'plus'" />
+                <template v-else>{{ manual ? '收起' : '输入 IP' }}</template>
+              </button>
             </div>
-            <form v-if="manual" class="row item" @submit.prevent="pair(ip)">
-              <input v-model="ip" placeholder="192.168.1.8" aria-label="对方内网 IP" autocomplete="off" />
+            <form v-if="manual" class="row" @submit.prevent="pair(ip)" @keydown.esc="manual = false">
+              <input ref="ipInput" v-model="ip" placeholder="192.168.1.8" aria-label="对方内网 IP" autocomplete="off" />
               <button class="primary" :disabled="!ip.trim() || !!pending || pairing">配对</button>
             </form>
+            <div v-for="peer in config.peers" :key="peer.id" class="row">
+              <button class="subject row peer" :title="peerTitle(peer)" :aria-description="peerTitle(peer)"
+                :aria-label="'浏览 ' + peer.name + ' 的共享目录'" @click="enter(peer)">
+                <span class="subject endpoint">
+                  <span class="row">
+                    <span class="presence"><i :class="{ online: online(peer) }" /></span>
+                    <span class="clip">{{ peer.name }}</span>
+                    <small v-if="!online(peer)" class="saved">已保存</small>
+                  </span>
+                  <small class="address">{{ online(peer) || peer.ip }}</small>
+                </span>
+                <Icon v-if="!target" name="chevron-right" />
+              </button>
+              <button v-if="target" class="primary" :disabled="!!busy" :aria-description="peerTitle(peer)"
+                :title="peerTitle(peer)" @click="send(peer)">发送</button>
+            </div>
+            <h4 v-if="config.peers.length && nearby.length" class="item">附近设备</h4>
             <p v-if="status.discoveryError" class="warning">{{ status.discoveryError }}</p>
             <p v-else-if="!nearby.length && !manual && !config.peers.length">等待同一内网中的设备…</p>
-            <div v-for="device in nearby" :key="device.id" class="row item">
-              <Icon name="devices" />
-              <div class="subject">
-                <span class="clip">{{ device.name }}</span>
-                <small>{{ device.ip }}</small>
-              </div>
-              <button class="link" :disabled="!!pending || pairing" @click="pair(device.ip, device.id)">配对</button>
+            <div v-for="device in nearby" :key="device.id" class="row nearby">
+              <span class="subject endpoint" :title="device.name">
+                <span class="row"><Icon name="devices" /><span class="clip">{{ device.name }}</span></span>
+                <small class="address">{{ device.ip }}</small>
+              </span>
+              <button class="link" :aria-label="'配对 ' + device.name + ' ' + device.ip"
+                :disabled="!!pending || pairing" @click="pair(device.ip, device.id)">配对</button>
             </div>
           </section>
         </template>
@@ -86,8 +107,8 @@
         <section v-if="config.jobs.length">
           <h4>同步文件夹</h4>
           <div v-for="job in config.jobs" :key="job.id" class="item">
-            <div class="row">
-              <button class="row subject" :title="'在工作区打开 ' + readablePath(job.dir)" @click="emit('open-folder', job.dir)">
+            <div class="row job">
+              <button class="row subject" :title="jobTitle(job)" @click="emit('open-folder', job.dir)">
                 <Icon name="folder" /><span class="clip">{{ baseName(job.dir) }}</span>
               </button>
               <button class="tool" title="在文件管理器中显示" @click="run('正在定位…', () => perform({ op: 'reveal', job: job.id }))"><Icon name="locate" /></button>
@@ -96,8 +117,9 @@
                 <span v-if="confirmRemove === job.id">确认</span><Icon v-else name="close" />
               </button>
             </div>
-            <small class="clip">{{ job.both ? '双向' : '单向接收' }} · {{ config.peers.find(p => p.id === job.peer)?.name }} / {{ job.name }}</small>
-            <small :class="{ warning: status.reports[job.id]?.failed }">{{ !config.enabled ? '已暂停' : status.reports[job.id]?.running ? '同步中…' : status.reports[job.id]?.message || '等待同步' }}</small>
+            <small :class="{ warning: status.reports[job.id]?.failed }">
+              {{ job.both ? '双向' : '单向接收' }} · {{ !config.enabled ? '已暂停' : status.reports[job.id]?.running ? '同步中…' : status.reports[job.id]?.message || '等待同步' }}
+            </small>
           </div>
         </section>
         <section v-if="config.inbox.length || config.enabled">
@@ -105,12 +127,15 @@
             <h4 class="subject">接收文件</h4>
             <button class="tool" title="在文件管理器中显示接收目录" @click="run('正在定位…', () => perform({ op: 'reveal' }))"><Icon name="open" /></button>
           </div>
-          <div v-for="receipt in config.inbox.slice(0, more ? 100 : 8)" :key="receipt.file" class="row item">
-            <button class="row subject" :title="receipt.file" @click="run('正在打开…', () => open(receipt.file))">
-              <FileIcon :name="receipt.file" />
-              <span class="subject"><span class="clip">{{ receipt.file }}</span><small>{{ receipt.from }}</small></span>
+          <div v-for="receipt in config.inbox.slice(0, more ? 100 : 8)" :key="receipt.file" class="row file receipt">
+            <button class="row subject" :title="receipt.file + '\n来自 ' + receipt.from" :aria-description="'来自 ' + receipt.from"
+              :aria-busy="busy?.file === receipt.file" @click="run('正在打开…', () => open(receipt.file), receipt.file)">
+              <span v-if="slow && busy?.file === receipt.file" class="spinner" aria-hidden="true" />
+              <FileIcon v-else :name="receipt.file" />
+              <span class="clip">{{ receipt.file }}</span>
             </button>
-            <button class="tool" title="在文件管理器中显示" @click="run('正在定位…', () => perform({ op: 'reveal', file: receipt.file }))"><Icon name="locate" /></button>
+            <button class="tool locate" title="在文件管理器中显示" :aria-label="'定位 ' + receipt.file"
+              @click="run('正在定位…', () => perform({ op: 'reveal', file: receipt.file }))"><Icon name="locate" /></button>
           </div>
           <button v-if="config.inbox.length > 8" class="link" @click="more = !more">{{ more ? '收起' : '更多记录' }}</button>
         </section>
@@ -124,9 +149,11 @@
           </div>
           <p v-if="!entries.length">没有可浏览的文件</p>
           <div v-for="entry in entries" :key="entry.name" class="row file">
-            <button class="row subject" :title="entry.folder ? entry.name : '下载并打开 ' + entry.name"
+            <button class="row subject" :title="entry.folder ? entry.name : '下载并打开 ' + entry.name" :aria-busy="busy?.file === entry.name"
               @click="entry.folder ? browse(folder, joined(entry.name)) : download(entry.name, true)">
-              <Icon v-if="entry.folder" name="folder" /><FileIcon v-else :name="entry.name" />
+              <Icon v-if="entry.folder" name="folder" />
+              <span v-else-if="slow && busy?.file === entry.name" class="spinner" aria-hidden="true" />
+              <FileIcon v-else :name="entry.name" />
               <span class="clip">{{ entry.name }}</span>
             </button>
             <button v-if="!entry.folder" class="tool" :title="'下载到接收目录 · ' + Math.ceil(entry.size / 1024) + ' KB'" @click="download(entry.name, false)"><Icon name="download" /></button>
@@ -145,7 +172,7 @@
             <h4 class="subject">对方共享</h4>
             <button class="tool" title="刷新共享目录" @click="browse()"><Icon name="refresh" /></button>
           </div>
-          <p v-if="!busy && !roots.length && !error">对方尚未共享文件夹</p>
+          <p v-if="roots && !roots.length && !error">对方尚未共享文件夹</p>
           <div v-for="root in roots" :key="root.id" class="item">
             <button class="row wide" :title="root.name" @click="browse(root)">
               <Icon name="folder" /><span class="clip subject">{{ root.name }}</span><Icon name="chevron-right" />
@@ -178,13 +205,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import Icon from '../common/Icon.vue'
 import FileIcon from '../common/FileIcon.vue'
 import { fileError, type FileController } from '../../features/files/FileController'
 import type { OpenFile } from '../../features/files/contracts'
 import type { EditorDocument } from '../../types'
 import { readablePath } from '../../features/shell/pathDisplay'
+import { textClipboard } from '../../features/shell/clipboard'
 import {
   getStatus, perform, sendSource, type Device, type LanStatus, type RemoteFile,
   type SendTarget, type SharedFolder,
@@ -194,27 +222,33 @@ const props = defineProps<{ files: FileController; activeDoc: EditorDocument | n
 const emit = defineEmits<{ (event: 'clear'): void; (event: 'open-folder', path: string): void }>()
 const status = shallowRef<LanStatus>()
 const config = computed(() => status.value?.config)
+const addresses = computed(() => [...new Set(status.value?.addresses)])
 const pending = computed(() => status.value?.pending)
 const seen = computed(() => new Map(status.value?.seen.map(p => [p.id, p])))
 const nearby = computed(() => status.value?.seen.filter(p => !config.value?.peers.some(peer => peer.id === p.id)) || [])
 const peerId = ref('')
 const selected = computed(() => config.value?.peers.find(p => p.id === peerId.value))
 const shares = computed(() => config.value?.shares.filter(s => s.peer === peerId.value) || [])
-const roots = shallowRef<SharedFolder[]>([])
+const roots = shallowRef<SharedFolder[]>()
 const folder = shallowRef<SharedFolder>()
 const dir = ref('')
 const entries = shallowRef<RemoteFile[]>([])
 const ip = ref('')
+const ipInput = ref<HTMLInputElement>()
+const copied = ref('')
 const rename = ref<string>()
 const manual = ref(false)
 const writable = ref(false)
 const pairing = ref(false)
-const busy = ref('')
+const busy = shallowRef<{ label: string; file?: string }>()
+const slow = ref(false)
 const error = ref('')
 const confirmRemove = ref('')
 const more = ref(false)
 let generation = 0
 let timer: number | undefined
+let progressTimer: number | undefined
+let copiedTimer: number | undefined
 let mounted = true
 
 function baseName(path: string) {
@@ -225,6 +259,30 @@ function joined(name: string) {
 }
 function online(peer: Device) {
   return seen.value.get(peer.id)?.ip
+}
+function peerTitle(peer: Device) {
+  const address = online(peer)
+  return `${peer.name} · ${address ? '在线' : '未发现'} · ${address || peer.ip}`
+}
+function jobTitle(job: LanStatus['config']['jobs'][number]) {
+  const source = config.value?.peers.find(p => p.id === job.peer)?.name
+  return `在工作区打开 ${readablePath(job.dir)}\n${source ? source + ' / ' : ''}${job.name}`
+}
+
+async function toggleManual() {
+  manual.value = !manual.value
+  await nextTick()
+  if (manual.value) ipInput.value?.focus()
+}
+
+async function copyAddress(address: string) {
+  try {
+    await textClipboard.writeText(address)
+    if (!mounted) return
+    copied.value = address
+    window.clearTimeout(copiedTimer)
+    copiedTimer = window.setTimeout(() => { copied.value = '' }, 1500)
+  } catch (e) { error.value = fileError(e) }
 }
 
 async function refresh() {
@@ -242,12 +300,17 @@ onMounted(() => {
   void refresh()
   timer = window.setInterval(refresh, 1300)
 })
-onUnmounted(() => { mounted = false; window.clearInterval(timer) })
+onUnmounted(() => {
+  mounted = false
+  window.clearInterval(timer)
+  window.clearTimeout(progressTimer)
+  window.clearTimeout(copiedTimer)
+})
 watch(() => props.target, target => { if (target) home() })
 
 function home() {
   peerId.value = ''
-  roots.value = []
+  roots.value = undefined
   entries.value = []
   folder.value = undefined
   dir.value = ''
@@ -256,13 +319,21 @@ function home() {
   error.value = ''
 }
 
-async function run(label: string, task: () => Promise<unknown>) {
+async function run(label: string, task: () => Promise<unknown>, file?: string) {
   if (busy.value) return
-  busy.value = label
+  busy.value = { label, file }
+  progressTimer = window.setTimeout(() => { slow.value = true }, 200)
   error.value = ''
   try { await task() }
-  catch (e) { error.value = fileError(e) }
-  finally { busy.value = ''; await refresh() }
+  catch (e) {
+    if (file) window.dispatchEvent(new CustomEvent('editor-notice', { detail: fileError(e) }))
+    else error.value = fileError(e)
+  } finally {
+    window.clearTimeout(progressTimer)
+    slow.value = false
+    busy.value = undefined
+    if (mounted) await refresh()
+  }
 }
 
 async function pair(address: string, id?: string) {
@@ -287,6 +358,7 @@ function remove(op: 'unshare' | 'forget' | 'unsubscribe', id: string) {
 }
 
 function enter(peer: Device) {
+  if (busy.value) return
   home()
   peerId.value = peer.id
   browse()
@@ -342,7 +414,7 @@ function download(name: string, show: boolean) {
   void run('正在下载…', async () => {
     const file = await perform<string>({ op: 'download', peer: peerId.value, root, path: joined(name) })
     if (show) await open(file)
-  })
+  }, name)
 }
 
 function subscribe(root: SharedFolder, both: boolean) {
@@ -389,9 +461,15 @@ function shareFolder() {
 .clip { display: block; max-width: 100%; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .wide { width: 100%; }
 .wrap { flex-wrap: wrap; column-gap: 12px; row-gap: 0; }
-.header, section, .selected-file { padding: 10px 14px; }
+.header, section, .selected-file { padding: 8px 14px; }
 section { border-top: 1px solid var(--line); }
-.header { padding-top: 3px; }
+.header { padding-top: 3px; min-height: calc(var(--ui-row-height) + 11px); }
+.local { border-top: 0; padding-top: 0; }
+.local .icon, .peer .icon, .nearby .icon { color: var(--sub); }
+.local-address { min-height: 22px; padding-right: 4px; }
+.local-address:hover .address, .local-address:hover .icon { color: var(--accent); }
+.peer, .nearby { padding-block: 4px; }
+.saved { flex: none; }
 h4, p { margin: 0; }
 h4, small, p, label, .link, .tool { font-size: var(--ui-small-font-size); }
 small, h4, p, label { color: var(--sub); }
@@ -411,13 +489,38 @@ button.switch:not(:disabled):hover { outline: 1px solid var(--sub); background: 
 button.switch[aria-checked=true]:not(:disabled):hover { background: var(--accent); }
 .switch span { border-radius: 50%; width: 12px; height: 12px; background: white; }
 .item { margin-top: 7px; }
-.file { min-height: var(--ui-row-height); }
+.job { gap: 1px; }
+.file, .peer { min-height: var(--ui-row-height); }
+.peer, .receipt { margin-inline: -6px; padding-inline: 6px; border-radius: 5px; }
+.peer { padding-right: 10px; }
+.presence { display: grid; place-items: center; flex: none; width: var(--ui-icon-size); }
+.receipt { gap: 0; }
+.receipt > .subject { min-height: var(--ui-row-height); }
+.receipt:hover, .receipt:focus-within { background: var(--hover); }
+.receipt > .subject:not(:disabled):hover { background: transparent; }
+.receipt .locate:not(:disabled):hover { background: var(--line); }
+@media (hover: hover) and (pointer: fine) {
+  .receipt:not(:hover):not(:focus-within) .locate { opacity: 0; }
+}
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.spinner {
+  flex: 0 0 16px; width: 16px; height: 16px;
+  border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%;
+  animation: spin .75s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 i { height: 7px; width: 7px; border-radius: 50%; background: var(--muted); flex: none; }
 i.online { background: var(--green); }
 input:not([type=checkbox]) { width: 0; flex: 1; background: var(--editor); border: 1px solid var(--line); padding: 4px; border-radius: 4px; }
 input[type=checkbox] { margin: 0; accent-color: var(--accent); }
 label { margin-block: 8px 4px; }
-.address, code { user-select: text; font-family: var(--font-mono); }
+.address, code { font-family: var(--font-mono); }
+code, .pair .address, .nearby .address { user-select: text; }
+/* Keep room for all 15 IPv4 characters beside the send and pair actions. */
+.endpoint .address, .local-address .address {
+  padding-inline-start: clamp(0px, 100% - 15ch, var(--ui-icon-size) + 7px);
+}
 code { display: block; margin: 8px 0; color: var(--bright); font-weight: 600; }
 .pair, .selected-file { background: var(--soft); }
 .warning { color: var(--pink); }
