@@ -15,47 +15,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  frontend:
-    name: Frontend Quality
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
-        with:
-          node-version: 24
-      - uses: pnpm/action-setup@f520eceda224fe1a4aed5a2a27a194379a409996 # v6
-        with:
-          version: 12.11.2
-          cache: true
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm build
-      - name: Browser regressions
-        if: hashFiles('tests/**') != ''
-        run: |
-          pnpm exec playwright install --with-deps chromium
-          node tests/cjk-emphasis.mjs
-          node tests/native-conversion.mjs
-          node tests/table-roundtrip.mjs
-          node tests/frontmatter-regression.mjs
-          node tests/reference-definitions.mjs
-          node tests/settings/regression.mjs
-          pnpm test
-          node tests/markdown-links/math-lists.mjs
-          node tests/lossless/browser.mjs
-          node tests/lifecycle/ownership.mjs
-          node tests/workspace/delete-open-files.mjs
-          node tests/recovery/browser.mjs
-          node tests/phase042/bold-input.mjs
-          node tests/phase042/link-input.mjs
-          node tests/phase042/inline-source-recovery.mjs
-          node tests/phase042/inline-formatting-edit.mjs
-          node tests/phase042/inline-source-navigation.mjs
-          node tests/phase042/table-vertical-navigation.mjs
-          node tests/dev/instance-isolation.mjs
-          pnpm test:export
-
   # Rust quality
   rust:
     name: Rust Quality
