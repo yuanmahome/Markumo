@@ -9,6 +9,10 @@ on:
         description: Existing version tag to release (for example v1.0.9)
         required: true
         default: v1.0.9
+      use_intel_macos:
+        description: Build both Mac targets on Intel runners when Arm runners are unavailable
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -52,7 +56,7 @@ jobs:
             target: aarch64-apple-darwin
           - os: macos-latest
             target: x86_64-apple-darwin
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && inputs.use_intel_macos && 'macos-26-intel' || matrix.os }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -107,6 +111,17 @@ jobs:
           APPLE_SIGNING_IDENTITY: '-'
           NO_STRIP: 'true'
         run: node scripts/package.mjs --skip-install
+      - name: Verify macOS bundle architecture
+        if: runner.os == 'macOS' && inputs.use_intel_macos
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          apps=(src-tauri/target/"$TARGET"/release/bundle/macos/*.app)
+          [[ ${#apps[@]} -eq 1 ]]
+          contents="${apps[0]}/Contents"
+          executable=$(plutil -extract CFBundleExecutable raw -o - "$contents/Info.plist")
+          arch=${TARGET%%-*}
+          lipo "$contents/MacOS/$executable" -verify_arch "${arch/aarch64/arm64}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bundles-${{ matrix.target }}
