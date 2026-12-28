@@ -128,21 +128,24 @@
             </small>
           </div>
         </section>
-        <section v-if="config.inbox.length || config.enabled">
+        <section v-if="config.inbox.length || config.enabled" @contextmenu.prevent>
           <div class="row">
             <h4 class="subject">接收文件</h4>
             <button class="tool" title="在文件管理器中显示接收目录" @click="run('正在定位…', () => perform({ op: 'reveal' }))"><Icon name="open" /></button>
           </div>
-          <div v-for="receipt in config.inbox.slice(0, more ? 100 : 8)" :key="receipt.file" class="row file receipt">
+          <div v-for="receipt in config.inbox.slice(0, more ? 100 : 8)" :key="receipt.file" class="row file receipt"
+            @contextmenu.prevent.stop="showReceiptMenu($event, receipt.file)"
+            @keydown.shift.f10.prevent.stop="showReceiptMenu($event, receipt.file)">
             <button class="row subject" :title="receipt.file + '\n来自 ' + receipt.from" :aria-description="'来自 ' + receipt.from"
-              :aria-busy="busy?.file === receipt.file" @click="run('正在打开…', () => open(receipt.file), receipt.file)">
+              :aria-busy="busy?.file === receipt.file" @click="openReceipt(receipt.file)">
               <span v-if="slow && busy?.file === receipt.file" class="spinner" aria-hidden="true" />
               <FileIcon v-else :name="receipt.file" />
               <span class="clip">{{ receipt.file }}</span>
             </button>
             <button class="tool locate" title="在文件管理器中显示" :aria-label="'定位 ' + receipt.file"
-              @click="run('正在定位…', () => perform({ op: 'reveal', file: receipt.file }))"><Icon name="locate" /></button>
+              @click="revealReceipt(receipt.file)"><Icon name="locate" /></button>
           </div>
+          <ContextMenu ref="receiptMenu" />
           <button v-if="config.inbox.length > 8" class="link" @click="more = !more">{{ more ? '收起' : '更多记录' }}</button>
         </section>
       </template>
@@ -214,6 +217,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import Icon from '../common/Icon.vue'
 import FileIcon from '../common/FileIcon.vue'
+import ContextMenu from '../common/ContextMenu.vue'
+import { CommandRegistry, menuCommand } from '../../features/shell/menuModel'
 import { fileError, type FileController } from '../../features/files/FileController'
 import type { OpenFile } from '../../features/files/contracts'
 import type { EditorDocument } from '../../types'
@@ -254,6 +259,7 @@ const slow = ref(false)
 const error = ref('')
 const confirmRemove = ref('')
 const more = ref(false)
+const receiptMenu = ref<InstanceType<typeof ContextMenu>>()
 let generation = 0
 let timer: number | undefined
 let progressTimer: number | undefined
@@ -415,6 +421,32 @@ function send(peer: Device, pick = false) {
 async function open(file: string) {
   const document = await perform<OpenFile>({ op: 'open', file })
   props.files.accept(document)
+}
+
+function openReceipt(file: string) {
+  return run('正在打开…', () => open(file), file)
+}
+
+function revealReceipt(file: string) {
+  return run('正在定位…', () => perform({ op: 'reveal', file }), file)
+}
+
+function saveReceipt(file: string) {
+  return run('正在另存为…', async () => {
+    if (await perform({ op: 'saveAs', file })) {
+      window.dispatchEvent(new CustomEvent('editor-notice', { detail: '已保存副本' }))
+    }
+  }, file)
+}
+
+function showReceiptMenu(event: MouseEvent | KeyboardEvent, file: string) {
+  const enabled = !busy.value
+  const actions = [
+    { id: 'receipt-open', title: '打开', enabled, run: () => openReceipt(file) },
+    { id: 'receipt-save-as', title: '另存为…', enabled, run: () => saveReceipt(file) },
+    { id: 'receipt-reveal', title: '在文件管理器中显示', enabled, run: () => revealReceipt(file) },
+  ]
+  receiptMenu.value?.open(event, actions.map(a => menuCommand(a.id)), new CommandRegistry(actions), '接收文件操作')
 }
 
 function download(name: string, show: boolean) {

@@ -106,6 +106,9 @@ pub enum Action {
     Open {
         file: String,
     },
+    SaveAs {
+        file: String,
+    },
     Reveal {
         file: Option<String>,
         job: Option<String>,
@@ -199,6 +202,46 @@ impl Hub {
             return Err("无效的接收记录".into());
         }
         storage::received(&self.inbox(), file)
+    }
+
+    pub(super) fn copy_receipt(
+        &self,
+        file: &str,
+        mut selected: PathBuf,
+        store: &FileStore,
+    ) -> Result<()> {
+        // Revalidate the receipt after the native dialog. Copy bytes directly,
+        // including formats the text editor can only preview.
+        let source = self.receipt(file)?;
+        let mut completed = false;
+        if selected.extension().is_none_or(|ext| ext.is_empty()) {
+            if let Some(ext) = source.extension() {
+                completed = selected.set_extension(ext);
+            }
+        }
+        let target = files::checked_path(&selected, true)?;
+        let identity = files::file_identity(&target);
+        if source == target || identity.is_some_and(|id| files::file_identity(&source) == Some(id))
+        {
+            return Err("请选择原文件以外的保存位置或文件名".into());
+        }
+        let version = files::disk_version(&target)?;
+        if completed && version.is_some() {
+            // The dialog did not confirm replacement of the suffixed path.
+            return Err("补全扩展名后文件已存在，请使用完整文件名另存".into());
+        }
+        let (bytes, _, _) = files::read_disk(&source)?;
+        let service = store.lock().map_err(|_| "文件服务不可用")?;
+        if service.owner_of_path(&target, identity).is_some() {
+            return Err("目标文件已打开，请选择其他文件名".into());
+        }
+        files::atomic::write_conversion_checked(&target, &bytes, version.as_deref(), || {
+            if files::checked_path(&selected, true)? != target {
+                return files::fail("scope", "保存位置已变化，请重试");
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 
     fn job(&self, id: &str) -> Result<Job> {
@@ -412,6 +455,24 @@ impl Hub {
                 let mut service = store.lock().map_err(|_| "文件服务不可用")?;
                 service.set_owner(window.label());
                 return Ok(serde_json::to_value(service.open_selected(path, None)?)?);
+            }
+            Action::SaveAs { file } => {
+                let source = self.receipt(&file)?;
+                let mut dialog = app
+                    .dialog()
+                    .file()
+                    .set_parent(window)
+                    .set_title("另存为")
+                    .set_file_name(&file);
+                if let Some(ext) = source.extension().and_then(|e| e.to_str()) {
+                    if ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+                        dialog = dialog.add_filter(format!("原文件类型 (*.{ext})"), &[ext]);
+                    }
+                }
+                let Some(path) = dialog.blocking_save_file() else {
+                    return Ok(Value::Null);
+                };
+                self.copy_receipt(&file, path.into_path()?, &app.state::<FileStore>())?;
             }
             Action::Reveal { file, job } => {
                 let path = if let Some(id) = job {

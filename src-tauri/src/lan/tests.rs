@@ -128,6 +128,54 @@ fn lan_beacon_cannot_replace_manual_overlay_address() {
 }
 
 #[test]
+fn save_received_file_copies_original_bytes_and_protects_existing_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hub = instance(tmp.path());
+    hub.state.lock().unwrap().config.peers.push(Peer {
+        id: "sender".into(),
+        name: "记录电脑".into(),
+        ip: Ipv4Addr::LOCALHOST,
+    });
+    let store = crate::commands::files::FileStore::default();
+    let image = b"\x89PNG\r\n\x1a\n\x00\xff";
+    let text = b"\xef\xbb\xbfrecord\r\n";
+    let picture = hub.receive("sender", "截图.PNG", image).unwrap();
+    let note = hub.receive("sender", "记录.txt", text).unwrap();
+    hub.stop().unwrap();
+
+    let copy = tmp.path().join("图片副本.PNG");
+    hub.copy_receipt(&picture, tmp.path().join("图片副本"), &store)
+        .unwrap();
+    assert_eq!(fs::read(&copy).unwrap(), image);
+    let renamed = tmp.path().join("备份.log");
+    hub.copy_receipt(&note, renamed.clone(), &store).unwrap();
+    assert_eq!(fs::read(&renamed).unwrap(), text);
+    assert_eq!(fs::read(hub.inbox().join(&note)).unwrap(), text);
+    assert!(hub
+        .copy_receipt(&picture, hub.inbox().join(&picture), &store)
+        .is_err());
+    assert!(hub
+        .copy_receipt(&picture, tmp.path().join("图片副本"), &store)
+        .is_err());
+    store
+        .lock()
+        .unwrap()
+        .open_selected(renamed.clone(), None)
+        .unwrap();
+    assert!(hub.copy_receipt(&picture, renamed.clone(), &store).is_err());
+    assert_eq!(fs::read(&renamed).unwrap(), text);
+
+    fs::write(hub.inbox().join("未知.txt"), b"private").unwrap();
+    let missing = tmp.path().join("不应创建.txt");
+    assert!(hub
+        .copy_receipt("未知.txt", missing.clone(), &store)
+        .is_err());
+    fs::remove_file(hub.inbox().join(&note)).unwrap();
+    assert!(hub.copy_receipt(&note, missing.clone(), &store).is_err());
+    assert!(!missing.exists());
+}
+
+#[test]
 fn premature_disconnect_during_handshake_reports_connection_error() {
     use std::io::Write;
     let identity = Identity::generate().unwrap();

@@ -50,7 +50,7 @@ type Action =
   | { op: 'send'; peer: string; source: ReturnType<typeof sendSource> }
   | { op: 'browse'; peer: string; root?: string; dir: string }
   | { op: 'download'; peer: string; root: string; path: string }
-  | { op: 'open'; file: string }
+  | { op: 'open' | 'saveAs'; file: string }
   | { op: 'reveal'; file?: string; job?: string }
 
 export const getStatus = () => invoke<LanStatus>('lan_status')
